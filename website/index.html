@@ -642,7 +642,7 @@ upy clean --all -y</code></pre>
             <div class="step-copy-desc">
               <p>
                 Follows convention over configuration, automatically detecting project <code>backup.sh</code> scripts and injecting standardized runtime variables.
-                Guarantees zero dirty snapshots via cross-process exclusive locks, bounded disk footprint through intelligent retention rotation, and instant mobile alerts.
+                Enable <code>backup.beforeDeploy: true</code> to automatically take a hot snapshot after <code>Prepare</code> and before stopping live containers—protecting both CLI and Webhook releases with cross-process locks, retention rotation, and mobile alerts.
               </p>
               <a
                 href="https://github.com/AaronConlon/upy#convention-backups"
@@ -661,7 +661,7 @@ upy clean --all -y</code></pre>
                   <span class="step-card-file">backup.sh</span>
                 </div>
                 <pre><code><span class="comment">#!/usr/bin/env bash
-# Auto-injected: UPY_BACKUP_DIR, UPY_PROJECT_NAME, UPY_TIMESTAMP</span>
+# Auto-injected: UPY_BACKUP_DIR, UPY_PROJECT_NAME, UPY_TIMESTAMP, UPY_TARGET_VERSION</span>
 <span class="keyword">mkdir</span> -p <span class="string">"${UPY_BACKUP_DIR}"</span>
 BACKUP_FILE=<span class="string">"${UPY_BACKUP_DIR}/dump-${UPY_PROJECT_NAME}-${UPY_TIMESTAMP}.sql.gz"</span>
 
@@ -680,7 +680,9 @@ docker compose exec -T db mysqldump -u root -p<span class="string">"${DB_PASSWOR
   <span class="string">script</span>: <span class="string">backup.sh</span>            <span class="comment"># Auto-probes backup.sh if omitted</span>
   <span class="string">dir</span>: <span class="string">backups</span>                 <span class="comment"># Output directory (&lt;root&gt;/backups)</span>
   <span class="string">retention</span>: 7                 <span class="comment"># Keep latest 7 archives, auto-prune older</span>
-  <span class="string">timeout</span>: <span class="string">15m</span>                 <span class="comment"># Safety timeout (supports 30s, 5m, 1h)</span></code></pre>
+  <span class="string">timeout</span>: <span class="string">15m</span>                 <span class="comment"># Safety timeout (supports 30s, 5m, 1h)</span>
+  <span class="string">beforeDeploy</span>: <span class="keyword">true</span>           <span class="comment"># Auto-backup before stopping old service</span>
+  <span class="string">onFailure</span>: <span class="string">abort</span>             <span class="comment"># abort (default) | warn</span></code></pre>
               </div>
             </div>
 
@@ -738,7 +740,7 @@ docker compose exec -T db mysqldump -u root -p<span class="string">"${DB_PASSWOR
             <div class="showcase-guarantees">
               <div class="guarantee-item">
                 <span class="guarantee-icon" aria-hidden="true">✓</span>
-                <div><strong>Cross-Process Mutual Exclusion:</strong> Acquires exclusive <code>.deploy.lock</code> during backup operations, strictly preventing dirty snapshots from concurrent releases or cleanups.</div>
+                <div><strong>Pre-Deploy Hot Backup &amp; Locks:</strong> Runs <code>beforeDeploy</code> snapshots right before service deactivation with reentrant <code>.deploy.lock</code> protection—aborting with zero downtime if backup fails (or continuing with <code>onFailure: warn</code>).</div>
               </div>
               <div class="guarantee-item">
                 <span class="guarantee-icon" aria-hidden="true">✓</span>
@@ -1183,7 +1185,7 @@ https://deploy.example.com/logs  → Browse deployments and live server logs</co
                   <span class="flow-card-title">⚡ Async Dispatch &amp; Mutex Locks</span>
                   <span class="flow-card-badge">202 Accepted &amp; 409 Lock</span>
                 </div>
-                <p class="flow-card-desc">Inbound webhooks return 202 Accepted immediately to avoid CI timeouts. Concurrent deployments for the same project return 409 Conflict.</p>
+                <p class="flow-card-desc">Inbound webhooks return 202 Accepted immediately and lock the project from download through deploy. If local CLI runs while a webhook is still downloading, it prompts to exit or cancel &amp; take over; once formal deployment begins, cancellation is blocked for safety.</p>
               </div>
             </div>
 

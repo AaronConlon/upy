@@ -640,7 +640,7 @@ upy clean --all -y</code></pre>
             <div class="step-copy-desc">
               <p>
                 遵循约定优先原则，自动识别项目中的 <code>backup.sh</code> 脚本并注入环境变量。
-                执行期间自动施加跨进程排他互斥锁，严防并发写入产生脏数据；支持智能保留轮转策略与 Bark 移动端实时告警。
+                开启 <code>backup.beforeDeploy: true</code> 后，可在 <code>Prepare</code> 完成、旧容器停止前自动热备（CLI 与 Webhook 全链路生效），配合跨进程互斥锁、自动轮转与 Bark 实时告警守护数据安全。
               </p>
               <a
                 href="https://github.com/AaronConlon/upy#如何备份与归档"
@@ -659,7 +659,7 @@ upy clean --all -y</code></pre>
                   <span class="step-card-file">backup.sh</span>
                 </div>
                 <pre><code><span class="comment">#!/usr/bin/env bash
-# 环境变量由 upy 自动注入: UPY_BACKUP_DIR, UPY_PROJECT_NAME, UPY_TIMESTAMP</span>
+# 环境变量由 upy 自动注入: UPY_BACKUP_DIR, UPY_PROJECT_NAME, UPY_TIMESTAMP, UPY_TARGET_VERSION</span>
 <span class="keyword">mkdir</span> -p <span class="string">"${UPY_BACKUP_DIR}"</span>
 BACKUP_FILE=<span class="string">"${UPY_BACKUP_DIR}/dump-${UPY_PROJECT_NAME}-${UPY_TIMESTAMP}.sql.gz"</span>
 
@@ -678,7 +678,9 @@ docker compose exec -T db mysqldump -u root -p<span class="string">"${DB_PASSWOR
   <span class="string">script</span>: <span class="string">backup.sh</span>            <span class="comment"># 自定义脚本路径（缺省自动探测）</span>
   <span class="string">dir</span>: <span class="string">backups</span>                 <span class="comment"># 备份产物归档目录（默认 backups/）</span>
   <span class="string">retention</span>: 7                 <span class="comment"># 自动轮转保留的最大备份份数（默认 7）</span>
-  <span class="string">timeout</span>: <span class="string">15m</span>                 <span class="comment"># 备份最大超时时间（默认 15m，支持 30s, 5m, 1h）</span></code></pre>
+  <span class="string">timeout</span>: <span class="string">15m</span>                 <span class="comment"># 备份最大超时时间（默认 15m，支持 30s, 5m, 1h）</span>
+  <span class="string">beforeDeploy</span>: <span class="keyword">true</span>           <span class="comment"># 切换服务前自动执行一次热备</span>
+  <span class="string">onFailure</span>: <span class="string">abort</span>             <span class="comment"># 失败策略: abort（默认中止）| warn（告警继续）</span></code></pre>
               </div>
             </div>
 
@@ -736,7 +738,7 @@ docker compose exec -T db mysqldump -u root -p<span class="string">"${DB_PASSWOR
             <div class="showcase-guarantees">
               <div class="guarantee-item">
                 <span class="guarantee-icon" aria-hidden="true">✓</span>
-                <div><strong>跨进程排他互斥（.deploy.lock）：</strong>备份期间获取排他锁（<code>action: 备份中</code>），严格互斥正在进行的部署或磁盘清理，杜绝产生半更新脏数据。</div>
+                <div><strong>部署前自动热备与排他锁：</strong><code>beforeDeploy</code> 在停旧服务前自动执行并共享可重入 <code>.deploy.lock</code>，备份失败默认零停机中止（或按 <code>onFailure: warn</code> 告警继续）。</div>
               </div>
               <div class="guarantee-item">
                 <span class="guarantee-icon" aria-hidden="true">✓</span>
@@ -1181,7 +1183,7 @@ https://deploy.example.com/logs  → 浏览所有项目部署历史及终端原�
                   <span class="flow-card-title">⚡ 异步响应与并发互斥</span>
                   <span class="flow-card-badge">202 Accepted &amp; 409 Lock</span>
                 </div>
-                <p class="flow-card-desc">Webhook 接收后立即响应 202 异步调度部署，不阻塞 CI 超时；同项目部署自动施加跨进程互斥锁，冲突请求返回 409。</p>
+                <p class="flow-card-desc">Webhook 立即返回 202 异步调度并自下载阶段起加跨进程互斥锁。若手动 CLI 与正在下载中的后台任务冲突，可交互选择退出或安全终止并接管；一旦进入正式部署阶段则禁止终止，确保线上服务原子完整。</p>
               </div>
             </div>
 
