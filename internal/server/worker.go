@@ -16,7 +16,8 @@ type Worker struct {
 	taskMgr       *TaskManager
 	serverOut     io.Writer
 	maxLogHistory int
-	customBinary  string // 测试时可注入 mock 二进制
+	customBinary  string        // 测试时可注入 mock 二进制
+	serverBaseURL func() string // 返回本机回环服务地址，用于子进程阶段上报
 }
 
 func NewWorker(taskMgr *TaskManager, serverOut io.Writer, maxLogHistory int) *Worker {
@@ -67,8 +68,27 @@ func (w *Worker) RunDeploy(ctx context.Context, task *Task) {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Stdout = logger
 	cmd.Stderr = logger
-	// 注入终端彩色支持，保留 ANSI 颜色高亮
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	cmd.WaitDelay = 3 * time.Second
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return terminateProcess(cmd.Process.Pid)
+	}
+	// 注入终端彩色支持，以及 server 任务元数据（防子进程自检 + 阶段原子上报）
+	env := append(os.Environ(),
+		"TERM=xterm-256color",
+		EnvServerTaskID+"="+task.ID,
+	)
+	if tok := w.taskMgr.TaskToken(task.ID); tok != "" {
+		env = append(env, EnvServerTaskToken+"="+tok)
+	}
+	if w.serverBaseURL != nil {
+		if baseURL := w.serverBaseURL(); baseURL != "" {
+			env = append(env, EnvServerURL+"="+baseURL)
+		}
+	}
+	cmd.Env = env
 
 	runErr := cmd.Run()
 	exitCode := 0
@@ -79,6 +99,12 @@ func (w *Worker) RunDeploy(ctx context.Context, task *Task) {
 		} else {
 			exitCode = 1
 		}
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		cancelNote := fmt.Sprintf("\n[%s] 部署任务已被外部请求终止 (TaskID: %s)\n",
+			time.Now().Format("2006-01-02 15:04:05"), task.ID)
+		_, _ = logger.Write([]byte(cancelNote))
 	}
 
 	footer := fmt.Sprintf("\n[%s] 部署任务结束 (退出码: %d)\n",
@@ -94,7 +120,9 @@ func (w *Worker) RunDeploy(ctx context.Context, task *Task) {
 
 	if w.serverOut != nil {
 		statusStr := log.Green("成功")
-		if exitCode != 0 || runErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			statusStr = log.Yellow("已取消")
+		} else if exitCode != 0 || runErr != nil {
 			statusStr = log.Red("失败")
 		}
 		fmt.Fprintf(w.serverOut, "[upy-server] 任务 %s 执行完毕: %s\n", task.ID, statusStr)

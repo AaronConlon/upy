@@ -14,6 +14,8 @@ import (
 	"github.com/AaronConlon/upy/internal/github"
 	"github.com/AaronConlon/upy/internal/i18n"
 	"github.com/AaronConlon/upy/internal/log"
+	"github.com/AaronConlon/upy/internal/projectlock"
+	"github.com/AaronConlon/upy/internal/server"
 	"github.com/AaronConlon/upy/internal/state"
 	"github.com/AaronConlon/upy/internal/ui"
 )
@@ -42,6 +44,14 @@ func Release(args ReleaseArgs) error {
 
 	if args.Target == "list" {
 		return listReleaseHistory(cfg.Release.Repository)
+	}
+
+	proceed, err := resolveServerConflict(cfg.Name, args.Root)
+	if err != nil {
+		return err
+	}
+	if !proceed {
+		return nil
 	}
 
 	var release *github.GHRelease
@@ -139,6 +149,14 @@ func Release(args ReleaseArgs) error {
 		return err
 	}
 
+	// 在读写 bundles/ 缓存和下载资产前先获取项目排他锁，防止与并发进程互相删除或重复下载；
+	// 后续 DeployBundle 在同进程内可重入该锁并将动作升级为“部署”。
+	dlLock, err := projectlock.Acquire(args.Root, i18n.T("下载中"))
+	if err != nil {
+		return err
+	}
+	defer dlLock.Release()
+
 	// bundle 缓存保留到 <root>/bundles/:
 	// - 资产名本身含版本号 (如 test-deploy-website-v0.5.2-20260815.zip) → 沿用资产原始名
 	// - 资产名固定不含版本 (如 bundle.zip) → 加上 <tag>- 前缀, 避免不同版本互相覆盖复用
@@ -168,6 +186,12 @@ func Release(args ReleaseArgs) error {
 		}
 		dlElapsed := ui.FormatDuration(time.Since(dlStartedAt))
 		log.Ok(fmt.Sprintf(i18n.T("已保存到 %s（耗时 %s）"), log.Path(localZip), dlElapsed))
+	}
+
+	// 若当前为 upy server 托管的后台任务，下载完成后原子切换为 deploying 阶段；
+	// 若在此临界点已被本地 CLI 取消，则立即中止，绝不进入 DeployBundle。
+	if err := server.ReportPhaseDeploying(); err != nil {
+		return err
 	}
 
 	log.Info(fmt.Sprintf(i18n.T("开始部署 %s v%s%s"), cfg.Name, stripV(release.Tag), forceSuffix(args.Force)))

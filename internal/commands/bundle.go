@@ -4,6 +4,7 @@ package commands
 import (
 	"time"
 
+	"github.com/AaronConlon/upy/internal/config"
 	"github.com/AaronConlon/upy/internal/deploy"
 	"github.com/AaronConlon/upy/internal/i18n"
 	"github.com/AaronConlon/upy/internal/log"
@@ -30,8 +31,20 @@ func Bundle(args BundleArgs) error {
 	}
 	ui.PrintProjectBanner(args.Root, ui.BannerOptions{ZipPath: args.File})
 
+	projectName := ""
+	if projCfg, err := config.ReadProjectConfig(args.Root); err == nil && projCfg != nil {
+		projectName = projCfg.Name
+	}
+	proceed, err := resolveServerConflict(projectName, args.Root)
+	if err != nil {
+		return err
+	}
+	if !proceed {
+		return nil
+	}
+
 	log.Info(i18n.T("正在部署本地 bundle ") + log.Path(args.File) + forceSuffix(args.Force))
-	_, err := deploy.DeployBundle(args.File, deploy.Options{
+	_, err = deploy.DeployBundle(args.File, deploy.Options{
 		Force:     args.Force,
 		Verbose:   args.Verbose,
 		Root:      args.Root,

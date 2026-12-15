@@ -52,6 +52,7 @@ func NewServer(cfg config.ServerConfig, serverOut io.Writer) *Server {
 		sessions:     sessions,
 		loginLimiter: loginLimiter,
 	}
+	s.worker.serverBaseURL = s.localBaseURL
 	return s
 }
 
@@ -120,6 +121,11 @@ func (s *Server) Addr() string {
 		return s.listener.Addr().String()
 	}
 	return s.cfg.EffectiveListen()
+}
+
+// localBaseURL 返回本机可访问的回环 HTTP 地址（供子进程阶段上报使用）。
+func (s *Server) localBaseURL() string {
+	return normalizeLoopbackBaseURL(s.Addr())
 }
 
 // Shutdown 优雅停止 HTTP 服务

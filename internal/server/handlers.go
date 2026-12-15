@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,7 +45,10 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/webhook/{project}", s.handleWebhook)
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
 	mux.HandleFunc("GET /api/v1/tasks/{id}/logs", s.handleGetTaskLogs)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/phase", s.handleTransitionTaskPhase)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.handleCancelTask)
 	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	mux.HandleFunc("GET /api/v1/projects/{project}/active-task", s.handleGetProjectActiveTask)
 
 	// Web 认证与两步验证 (TOTP 2FA) 路由
 	mux.HandleFunc("GET /{$}", s.handleRootGet)
@@ -155,8 +159,9 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 6. 异步拉起子进程执行任务 (使用独立上下文避免请求结束后被取消)
+	taskCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	s.taskMgr.AttachCancel(task.ID, cancel)
 	go func() {
-		taskCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 		s.worker.RunDeploy(taskCtx, task)
 	}()
@@ -262,6 +267,146 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":     0,
 		"projects": views,
+	})
+}
+
+func (s *Server) projectInboundSecret(projectName, root string) string {
+	if root != "" {
+		if projCfg, err := config.ReadProjectConfig(root); err == nil && projCfg != nil {
+			return projCfg.InboundSecret()
+		}
+	}
+	if projectName != "" {
+		if localProjects, err := config.ListLocalProjects(); err == nil {
+			for _, lp := range localProjects {
+				if lp.Name == projectName {
+					if projCfg, err := config.ReadProjectConfig(lp.Root); err == nil && projCfg != nil {
+						return projCfg.InboundSecret()
+					}
+					break
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleGetProjectActiveTask(w http.ResponseWriter, r *http.Request) {
+	projectName := strings.TrimSpace(r.PathValue("project"))
+	root := strings.TrimSpace(r.URL.Query().Get("root"))
+
+	inboundSecret := s.projectInboundSecret(projectName, root)
+	if authErr := Authenticate(r, s.cfg.Token, inboundSecret); authErr != nil {
+		writeJSON(w, http.StatusUnauthorized, JSONResponse{Code: 401, Error: authErr.Error()})
+		return
+	}
+
+	var (
+		task *Task
+		busy bool
+	)
+	if projectName != "" {
+		task, busy = s.taskMgr.GetActiveTask(projectName)
+	}
+	if !busy && root != "" {
+		task, busy = s.taskMgr.GetActiveTaskByRoot(root)
+	}
+	if !busy || task == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"code":   0,
+			"active": false,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"code":    0,
+		"active":  true,
+		"task":    task,
+		"log_url": s.taskLogURL(task.ID),
+	})
+}
+
+func (s *Server) handleTransitionTaskPhase(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if taskID == "" {
+		writeJSON(w, http.StatusBadRequest, JSONResponse{Code: 400, Error: "缺少任务 ID"})
+		return
+	}
+
+	token := strings.TrimSpace(r.Header.Get(HeaderTaskToken))
+	var req struct {
+		Phase TaskPhase `json:"phase"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, JSONResponse{Code: 400, Error: "无效的请求体"})
+		return
+	}
+	if req.Phase != PhaseDownloading && req.Phase != PhaseDeploying {
+		writeJSON(w, http.StatusBadRequest, JSONResponse{Code: 400, Error: "不支持的任务阶段"})
+		return
+	}
+
+	if err := s.taskMgr.TransitionPhase(taskID, token, req.Phase); err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidTaskToken):
+			writeJSON(w, http.StatusUnauthorized, JSONResponse{Code: 401, Error: err.Error()})
+		case errors.Is(err, ErrTaskCancelled):
+			writeJSON(w, http.StatusConflict, JSONResponse{Code: 409, Error: err.Error()})
+		default:
+			writeJSON(w, http.StatusNotFound, JSONResponse{Code: 404, Error: err.Error()})
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, JSONResponse{
+		Code:    0,
+		Message: "任务阶段已更新",
+	})
+}
+
+func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if taskID == "" {
+		writeJSON(w, http.StatusBadRequest, JSONResponse{Code: 400, Error: "缺少任务 ID"})
+		return
+	}
+
+	task, ok := s.taskMgr.Get(taskID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, JSONResponse{Code: 404, Error: ErrTaskNotFound.Error()})
+		return
+	}
+
+	inboundSecret := s.projectInboundSecret(task.Project, task.Root)
+	if authErr := Authenticate(r, s.cfg.Token, inboundSecret); authErr != nil {
+		writeJSON(w, http.StatusUnauthorized, JSONResponse{Code: 401, Error: authErr.Error()})
+		return
+	}
+
+	done, err := s.taskMgr.CancelDownloadingTask(taskID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrTaskNotCancellable):
+			writeJSON(w, http.StatusConflict, JSONResponse{Code: 409, Error: err.Error()})
+		default:
+			writeJSON(w, http.StatusNotFound, JSONResponse{Code: 404, Error: err.Error()})
+		}
+		return
+	}
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		writeJSON(w, http.StatusGatewayTimeout, JSONResponse{Code: 504, Error: "等待后台下载任务退出超时"})
+		return
+	case <-r.Context().Done():
+		return
+	}
+
+	writeJSON(w, http.StatusOK, JSONResponse{
+		Code:    0,
+		Message: "后台下载任务已终止",
 	})
 }
 

@@ -51,6 +51,10 @@ func Acquire(root, action string) (*Lock, error) {
 	// 1. 同进程重入支持
 	if entry, ok := heldLocks[lockPath]; ok {
 		entry.refCount++
+		if action != "" && action != entry.action {
+			entry.action = action
+			writeLockMeta(entry.file, action)
+		}
 		return &Lock{path: lockPath}, nil
 	}
 
@@ -71,11 +75,7 @@ func Acquire(root, action string) (*Lock, error) {
 	}
 
 	// 4. 写入当前进程与动作信息
-	_ = f.Truncate(0)
-	_, _ = f.Seek(0, 0)
-	meta := fmt.Sprintf("action: %s\npid: %d\ntime: %s\n", action, os.Getpid(), time.Now().Format(time.RFC3339))
-	_, _ = f.WriteString(meta)
-	_ = f.Sync()
+	writeLockMeta(f, action)
 
 	heldLocks[lockPath] = &lockEntry{
 		file:     f,
@@ -108,6 +108,17 @@ func (l *Lock) Release() error {
 		delete(heldLocks, l.path)
 	}
 	return nil
+}
+
+func writeLockMeta(f *os.File, action string) {
+	if f == nil {
+		return
+	}
+	_ = f.Truncate(0)
+	_, _ = f.Seek(0, 0)
+	meta := fmt.Sprintf("action: %s\npid: %d\ntime: %s\n", action, os.Getpid(), time.Now().Format(time.RFC3339))
+	_, _ = f.WriteString(meta)
+	_ = f.Sync()
 }
 
 // readLockInfo 读取已锁文件的上下文信息
