@@ -195,3 +195,86 @@ crypto:
 		t.Fatalf("nilCfg.CryptoPassword() 应该为空")
 	}
 }
+
+func TestReadProjectConfigBackupBeforeDeploy(t *testing.T) {
+	tests := []struct {
+		name           string
+		yaml           string
+		wantBefore     bool
+		wantOnFailure  string
+		wantErrContain string
+	}{
+		{
+			name: "默认关闭 beforeDeploy",
+			yaml: `name: my-app
+release:
+  provider: github
+  repository: acme/my-app
+`,
+			wantBefore:    false,
+			wantOnFailure: "abort",
+		},
+		{
+			name: "开启 beforeDeploy 默认策略为 abort",
+			yaml: `name: my-app
+release:
+  provider: github
+  repository: acme/my-app
+backup:
+  beforeDeploy: true
+`,
+			wantBefore:    true,
+			wantOnFailure: "abort",
+		},
+		{
+			name: "开启 beforeDeploy 且 onFailure=WARN 忽略大小写",
+			yaml: `name: my-app
+release:
+  provider: github
+  repository: acme/my-app
+backup:
+  beforeDeploy: true
+  onFailure: WARN
+`,
+			wantBefore:    true,
+			wantOnFailure: "warn",
+		},
+		{
+			name: "非法 onFailure 报错",
+			yaml: `name: my-app
+release:
+  provider: github
+  repository: acme/my-app
+backup:
+  beforeDeploy: true
+  onFailure: ignore
+`,
+			wantErrContain: "backup.onFailure",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "deploy.yaml"), []byte(tt.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := ReadProjectConfig(dir)
+			if tt.wantErrContain != "" {
+				if err == nil || !filepathContains(err.Error(), tt.wantErrContain) {
+					t.Fatalf("期望报错包含 %q，得到 %v", tt.wantErrContain, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("不应报错，得到 %v", err)
+			}
+			if cfg.ShouldBackupBeforeDeploy() != tt.wantBefore {
+				t.Fatalf("ShouldBackupBeforeDeploy()=%v, want %v", cfg.ShouldBackupBeforeDeploy(), tt.wantBefore)
+			}
+			if cfg.BackupOnFailure() != tt.wantOnFailure {
+				t.Fatalf("BackupOnFailure()=%q, want %q", cfg.BackupOnFailure(), tt.wantOnFailure)
+			}
+		})
+	}
+}

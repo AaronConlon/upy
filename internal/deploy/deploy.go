@@ -2,6 +2,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AaronConlon/upy/internal/backup"
 	"github.com/AaronConlon/upy/internal/bundle"
 	"github.com/AaronConlon/upy/internal/cleaner"
 	"github.com/AaronConlon/upy/internal/config"
@@ -209,6 +211,17 @@ func deployBundle(zipPath, root string, force, verbose bool, startedAt time.Time
 		return nil, err
 	}
 
+	// 部署前自动备份：在 Prepare 完成后、Deactivate 停掉旧服务之前执行，保证旧容器/数据库仍可热备且失败零停机中止
+	if projCfg.ShouldBackupBeforeDeploy() {
+		if err := runPreDeployBackup(root, projCfg, manifest); err != nil {
+			if backupReleaseDir != "" {
+				_ = os.RemoveAll(releaseDir)
+				_ = moveDir(backupReleaseDir, releaseDir)
+			}
+			return nil, err
+		}
+	}
+
 	// 激活与健康检查阶段：停掉上一版本并启动新版本。若失败，执行回滚
 	ui.PrintStep(4, 5, i18n.T("平滑切换版本并启动服务 (Activate)..."))
 	if err := runActiveDeployer(d); err != nil {
@@ -279,6 +292,31 @@ func runActiveDeployer(d deployer.Deployer) error {
 	}
 	ui.PrintStep(5, 5, i18n.T("执行健康检查探针与状态收官 (HealthCheck)..."))
 	return d.HealthCheck()
+}
+
+func runPreDeployBackup(root string, projCfg *config.ProjectConfig, manifest *config.Manifest) error {
+	log.Step(i18n.T("检测到 backup.beforeDeploy=true，正在切换服务前执行自动备份..."))
+	res, err := backup.Run(context.Background(), backup.Options{
+		Root:          root,
+		TargetVersion: manifest.Version,
+	})
+	if err != nil {
+		if projCfg.BackupOnFailure() == "warn" {
+			log.Warn(fmt.Sprintf(i18n.T("⚠️  部署前自动备份失败 (%v)，按 onFailure=warn 策略继续部署"), err))
+			return nil
+		}
+		return fmt.Errorf(i18n.T("部署前自动备份失败，已中止部署: %w"), err)
+	}
+	if len(res.CreatedFiles) > 0 {
+		log.Ok(fmt.Sprintf(i18n.T("部署前备份完成: 新增 %d 个文件 (%s，耗时 %s)"),
+			len(res.CreatedFiles), log.HumanSize(res.TotalBytes), ui.FormatDuration(res.Duration)))
+	} else {
+		log.Ok(fmt.Sprintf(i18n.T("部署前备份脚本执行完成（耗时 %s）"), ui.FormatDuration(res.Duration)))
+	}
+	if len(res.PrunedFiles) > 0 {
+		log.Info(fmt.Sprintf(i18n.T("🗑 已按保留策略清理 %d 份过期备份"), len(res.PrunedFiles)))
+	}
+	return nil
 }
 
 // cleanupOldReleases 保留当前版本与最近一个上一版本 (SYS-004), 其余全部清理

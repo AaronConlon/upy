@@ -54,10 +54,12 @@ type ProjectService struct {
 
 // ProjectBackup 服务器端备份配置 (可选)
 type ProjectBackup struct {
-	Script    string `yaml:"script"`    // 自定义脚本路径 (相对项目根目录，缺省自动探测)
-	Dir       string `yaml:"dir"`       // 备份产物归档目录 (相对项目根目录，默认 backups)
-	Retention int    `yaml:"retention"` // 自动轮转保留的最大备份份数 (0 表示不自动清理)
-	Timeout   string `yaml:"timeout"`   // 备份超时时间 (默认 15m)
+	Script       string `yaml:"script"`                 // 自定义脚本路径 (相对项目根目录，缺省自动探测)
+	Dir          string `yaml:"dir"`                    // 备份产物归档目录 (相对项目根目录，默认 backups)
+	Retention    int    `yaml:"retention"`              // 自动轮转保留的最大备份份数 (0 表示不自动清理)
+	Timeout      string `yaml:"timeout"`                // 备份超时时间 (默认 15m)
+	BeforeDeploy bool   `yaml:"beforeDeploy,omitempty"` // 是否在正式部署激活前自动执行一次备份
+	OnFailure    string `yaml:"onFailure,omitempty"`    // 部署前备份失败策略: abort (默认) | warn
 }
 
 // ProjectInboundWebhook 项目部署 Webhook 接收端配置
@@ -131,6 +133,19 @@ func (c *ProjectConfig) BundlesKeep() int {
 	return *b.Keep
 }
 
+// ShouldBackupBeforeDeploy 返回是否配置了部署前自动备份
+func (c *ProjectConfig) ShouldBackupBeforeDeploy() bool {
+	return c != nil && c.Backup != nil && c.Backup.BeforeDeploy
+}
+
+// BackupOnFailure 返回部署前自动备份失败的处理策略: "abort" (默认) 或 "warn"
+func (c *ProjectConfig) BackupOnFailure() string {
+	if c != nil && c.Backup != nil && strings.EqualFold(strings.TrimSpace(c.Backup.OnFailure), "warn") {
+		return "warn"
+	}
+	return "abort"
+}
+
 // ReadProjectConfig 读取并校验服务器端 deploy.yaml
 func ReadProjectConfig(root string) (*ProjectConfig, error) {
 	path := filepath.Join(root, "deploy.yaml")
@@ -175,6 +190,15 @@ func ReadProjectConfig(root string) (*ProjectConfig, error) {
 		}
 	}
 	cfg.Bundles = &ProjectBundles{Keep: &keep}
+
+	if cfg.Backup != nil {
+		if onFail := strings.ToLower(strings.TrimSpace(cfg.Backup.OnFailure)); onFail != "" {
+			if onFail != "abort" && onFail != "warn" {
+				return nil, fmt.Errorf(i18n.T("deploy.yaml 无效: backup.onFailure 仅支持 'abort' 或 'warn' (当前为 '%s')"), cfg.Backup.OnFailure)
+			}
+			cfg.Backup.OnFailure = onFail
+		}
+	}
 
 	return &cfg, nil
 }

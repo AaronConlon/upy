@@ -146,13 +146,14 @@ func PruneBackups(backupDir string, keepCount int) ([]string, error) {
 
 // Options 执行备份的选项
 type Options struct {
-	Root         string
-	CustomScript string
-	BackupDir    string
-	Retention    int
-	Timeout      time.Duration
-	Stdout       io.Writer
-	Stderr       io.Writer
+	Root          string
+	CustomScript  string
+	BackupDir     string
+	Retention     int
+	Timeout       time.Duration
+	TargetVersion string // 可选: 触发部署前备份时的目标版本号 (注入 UPY_TARGET_VERSION)
+	Stdout        io.Writer
+	Stderr        io.Writer
 }
 
 // Result 备份执行结果
@@ -260,6 +261,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		fmt.Sprintf("UPY_TIMESTAMP=%s", timestamp),
 		fmt.Sprintf("UPY_DEPLOY_TYPE=%s", deployType),
 	)
+	if strings.TrimSpace(opts.TargetVersion) != "" {
+		env = append(env, fmt.Sprintf("UPY_TARGET_VERSION=%s", strings.TrimSpace(opts.TargetVersion)))
+	}
 
 	cmd := exec.CommandContext(runCtx, scriptPath)
 	cmd.Dir = absRoot
