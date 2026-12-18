@@ -180,17 +180,20 @@ type UserNotify = NotifyConfig
 // ProjectNotify 项目级通知配置别名
 type ProjectNotify = NotifyConfig
 
-// UserGitHub GitHub 访问配置。支持单 token 及按组织/个人归属的多 token。
+// UserGitHub GitHub 访问配置。支持单 token 及按组织/个人归属的多 token，以及自定义 Release 代理服务（如 upa）。
 type UserGitHub struct {
-	Token  string            `yaml:"token,omitempty"`  // 默认 / 兜底 token
-	Tokens map[string]string `yaml:"tokens,omitempty"` // 按归属映射: WeiaiHealth-Software: ghp_xxx
+	Token        string            `yaml:"token,omitempty"`         // 默认 / 兜底 token
+	Tokens       map[string]string `yaml:"tokens,omitempty"`        // 按归属映射: WeiaiHealth-Software: ghp_xxx
+	ProxyEnabled bool              `yaml:"proxy_enabled,omitempty"` // true: 通过 proxy_url 加速 GitHub Release 查询与资产下载
+	ProxyURL     string            `yaml:"proxy_url,omitempty"`     // 代理服务域名或完整 URL (如 upa.example.com 或 http://127.0.0.1:17664)
 }
 
-// UpdateConfig 控制 upy 自身升级与自动版本检查，不影响项目 Release 下载及系统网络代理。
+// UpdateConfig 控制 upy 自身升级与自动版本检查。
 type UpdateConfig struct {
-	ProxyEnabled bool  `yaml:"proxy_enabled,omitempty"`
-	Check        *bool `yaml:"check,omitempty"`        // 是否在命令执行后检查新版本并提示 (默认 true)
-	CheckUpdate  *bool `yaml:"check_update,omitempty"` // 兼容别名
+	ProxyEnabled bool   `yaml:"proxy_enabled,omitempty"`
+	ProxyURL     string `yaml:"proxy_url,omitempty"`    // 可选：指定自更新代理服务域名/URL；未指定时回退 github.proxy_url
+	Check        *bool  `yaml:"check,omitempty"`        // 是否在命令执行后检查新版本并提示 (默认 true)
+	CheckUpdate  *bool  `yaml:"check_update,omitempty"` // 兼容别名
 }
 
 // IsCheckEnabled 检查是否开启指令执行后的自动版本更新检测 (默认开启，可配置 update.check: false 关闭，或环境变量 UPY_NO_UPDATE_CHECK=1)
@@ -208,6 +211,74 @@ func (u *UpdateConfig) IsCheckEnabled() bool {
 		return *u.CheckUpdate
 	}
 	return true
+}
+
+// NormalizeProxyURL 规范化用户配置的代理服务域名或基础 URL（如 upa.example.com -> https://upa.example.com）。
+func NormalizeProxyURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", i18n.Error("代理服务地址不能为空，请在配置中设置 proxy_url 或环境变量 UPY_PROXY_URL")
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf(i18n.T("无效的代理服务地址: %s"), raw)
+	}
+	cleanPath := strings.TrimRight(u.Path, "/")
+	return u.Scheme + "://" + u.Host + cleanPath, nil
+}
+
+// ResolveGitHubProxyURL 解析用于 GitHub Release API 与资产下载的自定义代理基础 URL。
+// 优先读取环境变量 UPY_PROXY_URL；其次读取 ~/.upy/config.yaml 中的 github.proxy_enabled 与 github.proxy_url。
+func ResolveGitHubProxyURL() (string, bool, error) {
+	if env := strings.TrimSpace(os.Getenv("UPY_PROXY_URL")); env != "" {
+		normalized, err := NormalizeProxyURL(env)
+		if err != nil {
+			return "", false, err
+		}
+		return normalized, true, nil
+	}
+	cfg, err := LoadUserConfig()
+	if err != nil || cfg == nil {
+		return "", false, err
+	}
+	if !cfg.GitHub.ProxyEnabled {
+		return "", false, nil
+	}
+	normalized, err := NormalizeProxyURL(cfg.GitHub.ProxyURL)
+	if err != nil {
+		return "", false, err
+	}
+	return normalized, true, nil
+}
+
+// ResolveUpdateProxyURL 解析 upy 自更新加速代理 URL。
+// 优先级: 环境变量 UPY_PROXY_URL > update.proxy_url > github.proxy_url（当 update.proxy_enabled 或 github.proxy_enabled 开启时）。
+func ResolveUpdateProxyURL(cfg *UserConfig) (string, bool, error) {
+	if env := strings.TrimSpace(os.Getenv("UPY_PROXY_URL")); env != "" {
+		normalized, err := NormalizeProxyURL(env)
+		if err != nil {
+			return "", false, err
+		}
+		return normalized, true, nil
+	}
+	if cfg == nil {
+		return "", false, nil
+	}
+	if !cfg.Update.ProxyEnabled && !cfg.GitHub.ProxyEnabled {
+		return "", false, nil
+	}
+	raw := strings.TrimSpace(cfg.Update.ProxyURL)
+	if raw == "" {
+		raw = strings.TrimSpace(cfg.GitHub.ProxyURL)
+	}
+	normalized, err := NormalizeProxyURL(raw)
+	if err != nil {
+		return "", false, err
+	}
+	return normalized, true, nil
 }
 
 // UserConfig ~/.upy/config.yaml

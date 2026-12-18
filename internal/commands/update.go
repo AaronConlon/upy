@@ -29,13 +29,16 @@ func UpdateCmd(target string, force bool) error {
 	if err != nil {
 		return err
 	}
-	proxyEnabled := userCfg.Update.ProxyEnabled
+	proxyBase, proxyEnabled, err := config.ResolveUpdateProxyURL(userCfg)
+	if err != nil {
+		return err
+	}
 	if proxyEnabled {
-		log.Info(i18n.T("upy 自更新下载加速已启用: https://ghfast.top"))
+		log.Info(fmt.Sprintf(i18n.T("upy 自更新下载加速已启用: %s"), proxyBase))
 	}
 	download := func(asset *github.GHAsset, dest string) error {
 		if proxyEnabled {
-			return github.DownloadSelfUpdateAsset(asset, dest)
+			return github.DownloadSelfUpdateAsset(proxyBase, asset, dest)
 		}
 		return github.DownloadAsset(selfRepo, asset, dest)
 	}

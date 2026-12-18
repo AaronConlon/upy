@@ -870,12 +870,17 @@ upy log upy -c
 Optionally enable accelerated downloads for upy itself in `~/.upy/config.yaml`:
 
 ```yaml
+github:
+  proxy_enabled: true               # Accelerate GitHub Release API queries & asset downloads (public and private repos)
+  proxy_url: https://upa.example.com # Proxy service domain or base URL (also supports UPY_PROXY_URL env var)
+
 update:
-  check: true          # Low-priority auto-check for new versions after commands (enabled by default; set to false to disable)
-  proxy_enabled: true  # Self-update download accelerator
+  check: true                       # Low-priority auto-check for new versions after commands (enabled by default; set to false to disable)
+  proxy_enabled: true               # Self-update download accelerator (falls back to github.proxy_url if update.proxy_url is omitted)
+  # proxy_url: https://upa.example.com
 ```
 
-Disabled by default (`false` or omitted). `upy update`, including pinned versions, downloads its binary and `SHA256SUMS` through `https://ghfast.top/` prefixed to the original GitHub Release URL. Size checks and SHA-256 verification remain enabled. Release metadata still uses the GitHub API directly; project deployments are unaffected. No GitHub token is sent to the accelerator. Set this option to `false` to restore the original download path if the service is unavailable. Existing system HTTP / HTTPS proxy settings are independent of this option.
+Disabled by default (`false` or omitted). You can point `proxy_url` to any compatible GitHub Release proxy such as [upa](https://github.com/AaronConlon/upa) (bare domains like `upa.example.com` default to `https://`). When `github.proxy_enabled` is enabled, both Release API queries and public/private asset downloads route through `proxy_url`; for `upy update`, no GitHub token is sent to the accelerator and SHA-256 verification remains enabled. Existing system HTTP / HTTPS proxy settings are independent of this option.
 
 `upy` includes built-in cross-partition self-updates with in-place execution replacement:
 

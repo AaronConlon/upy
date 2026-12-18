@@ -19,6 +19,11 @@ github:
     WeiaiHealth-Software: github_pat_org_xxx
     AaronConlon: github_pat_personal_xxx
 
+  # 自定义 GitHub Release 代理服务（如自部署的 upa，支持公开与私有仓库）
+  # 也可用环境变量 UPY_PROXY_URL 临时覆盖
+  proxy_enabled: false
+  proxy_url: "https://upa.example.com"
+
 notify:
   bark:
     - name: phone
@@ -42,4 +47,5 @@ server:
 # upy 自身升级与版本检测
 update:
   check: true                     # 命令执行后低优先级自动检测新版本并提示 (默认开启，设为 false 关闭)
-  proxy_enabled: false            # true: 使用 https://ghfast.top 下载二进制与 SHA256SUMS
+  proxy_enabled: false            # true: 开启自更新加速（需设置 proxy_url 或复用 github.proxy_url）
+  # proxy_url: "https://upa.example.com" # 可选：指定自更新代理服务域名或完整 URL

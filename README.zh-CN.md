@@ -869,12 +869,17 @@ upy log upy -c
 可选在 `~/.upy/config.yaml` 中开启 upy 自身升级下载加速：
 
 ```yaml
+github:
+  proxy_enabled: true               # 开启 GitHub Release 查询与资产下载代理加速（支持公开与私有仓库）
+  proxy_url: https://upa.example.com # 代理服务域名或基础 URL（也支持 UPY_PROXY_URL 环境变量覆盖）
+
 update:
-  check: true          # 命令执行后自动在后台低优先级检测新版本 (默认开启，设为 false 关闭)
-  proxy_enabled: true  # 自身升级下载加速
+  check: true                       # 命令执行后自动在后台低优先级检测新版本 (默认开启，设为 false 关闭)
+  proxy_enabled: true               # 自身升级下载加速（未配置 update.proxy_url 时自动复用 github.proxy_url）
+  # proxy_url: https://upa.example.com
 ```
 
-默认关闭（`false` 或不配置）。开启后，`upy update`（含指定版本）通过 `https://ghfast.top/` 加上 GitHub Release 原始 URL 下载二进制及 `SHA256SUMS`，继续执行大小检查和 SHA-256 校验。版本查询仍直连 GitHub API；项目部署下载不受影响，加速请求不携带 GitHub Token。服务不可用时设为 `false` 恢复原下载路径。此开关不控制已有的系统 HTTP / HTTPS 代理。
+默认关闭（`false` 或不配置）。可将 `proxy_url` 指向自部署或受信任的 GitHub Release 代理服务（如 [upa](https://github.com/AaronConlon/upa)，支持直接填域名如 `upa.example.com` 自动补全 `https://`）。开启 `github.proxy_enabled` 后，项目 Release 版本查询与公开/私有资产下载均会经代理服务透传；`upy update` 自更新加速不携带 GitHub Token，并继续执行大小检查与 SHA-256 校验。此开关不控制已有的系统 HTTP / HTTPS 代理。
 
 `upy` 拥有完善的跨分区自更新与在运行进程替换机制，随时保持工具最新：
 

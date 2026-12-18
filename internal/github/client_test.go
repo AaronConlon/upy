@@ -350,12 +350,19 @@ func TestDownloadAssetResumeOnDisconnect(t *testing.T) {
 
 func TestSelfUpdateProxyURL(t *testing.T) {
 	raw := "https://github.com/AaronConlon/upy/releases/download/v0.6.0/upy-linux-x64"
-	got, err := selfUpdateProxyURL(raw)
-	if err != nil || got != "https://ghfast.top/"+raw {
+	got, err := selfUpdateProxyURL("upa.example.com", raw)
+	if err != nil || got != "https://upa.example.com/"+raw {
 		t.Fatalf("incorrect proxy URL: %s %v", got, err)
 	}
+	gotLocal, err := selfUpdateProxyURL("http://127.0.0.1:17664/", raw)
+	if err != nil || gotLocal != "http://127.0.0.1:17664/"+raw {
+		t.Fatalf("incorrect local proxy URL: %s %v", gotLocal, err)
+	}
+	if _, err := selfUpdateProxyURL("", raw); err == nil {
+		t.Fatal("expected error for empty proxy base")
+	}
 	for _, raw := range []string{"http://github.com/AaronConlon/upy/releases/download/v1/a", "https://github.com/other/repo/releases/download/v1/a", "https://github.com.evil/AaronConlon/upy/releases/download/v1/a", "https://user:password@github.com/AaronConlon/upy/releases/download/v1/a", "https://github.com/AaronConlon/upy/releases/download/v1/a?token=secret"} {
-		if _, err := selfUpdateProxyURL(raw); err == nil {
+		if _, err := selfUpdateProxyURL("https://upa.example.com", raw); err == nil {
 			t.Fatalf("unexpected allowed URL: %s", raw)
 		}
 	}
@@ -375,17 +382,63 @@ func TestSelfUpdateProxyDownloadNeverSendsToken(t *testing.T) {
 		if r.Header.Get("Authorization") != "" {
 			t.Fatal("GitHub token sent to accelerator")
 		}
-		if r.URL.Host != "ghfast.top" || !strings.HasPrefix(r.URL.Path, "/https://github.com/AaronConlon/upy/releases/download/") {
+		if r.URL.Host != "upa.example.com" || !strings.HasPrefix(r.URL.Path, "/https://github.com/AaronConlon/upy/releases/download/") {
 			t.Fatalf("unexpected target %s", r.URL)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("binary")), ContentLength: 6, Header: make(http.Header)}, nil
 	})
 	dest := filepath.Join(t.TempDir(), "upy")
-	if err := DownloadSelfUpdateAsset(&GHAsset{URL: "https://github.com/AaronConlon/upy/releases/download/v1/upy-linux-x64", Name: "upy-linux-x64", Size: 6}, dest); err != nil {
+	if err := DownloadSelfUpdateAsset("upa.example.com", &GHAsset{URL: "https://github.com/AaronConlon/upy/releases/download/v1/upy-linux-x64", Name: "upy-linux-x64", Size: 6}, dest); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(dest)
 	if err != nil || string(data) != "binary" || requests != 1 {
 		t.Fatalf("unexpected result %q %v requests=%d", data, err, requests)
+	}
+}
+
+func TestDownloadAssetUsesConfiguredProxyForPublicAndPrivate(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("UPY_CONFIG", cfgPath)
+	t.Setenv("UPY_PROXY_URL", "")
+	t.Setenv("DEPLOY_GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+
+	old := downloadClient.Transport
+	defer func() { downloadClient.Transport = old }()
+
+	// 1. Public repo without token routes browser_download_url through proxy_url.
+	if err := os.WriteFile(cfgPath, []byte("github:\n  proxy_enabled: true\n  proxy_url: http://127.0.0.1:17664\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotURL, gotAuth string
+	downloadClient.Transport = updateProxyTransport(func(r *http.Request) (*http.Response, error) {
+		gotURL = r.URL.String()
+		gotAuth = r.Header.Get("Authorization")
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("pub")), ContentLength: 3, Header: make(http.Header)}, nil
+	})
+	destPub := filepath.Join(t.TempDir(), "pub.tar.gz")
+	if err := DownloadAsset("owner/pub", &GHAsset{ID: 1, Name: "pub.tar.gz", URL: "https://github.com/owner/pub/releases/download/v1.0.0/pub.tar.gz", Size: 3}, destPub); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != "http://127.0.0.1:17664/https://github.com/owner/pub/releases/download/v1.0.0/pub.tar.gz" || gotAuth != "" {
+		t.Fatalf("unexpected public proxy request: url=%s auth=%q", gotURL, gotAuth)
+	}
+
+	// 2. Private repo with token routes /repos/{owner}/{repo}/releases/assets/{id} through proxy_url with Bearer token.
+	if err := os.WriteFile(cfgPath, []byte("github:\n  token: ghp_private_test\n  proxy_enabled: true\n  proxy_url: http://127.0.0.1:17664\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	downloadClient.Transport = updateProxyTransport(func(r *http.Request) (*http.Response, error) {
+		gotURL = r.URL.String()
+		gotAuth = r.Header.Get("Authorization")
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("priv")), ContentLength: 4, Header: make(http.Header)}, nil
+	})
+	destPriv := filepath.Join(t.TempDir(), "priv.tar.gz")
+	if err := DownloadAsset("owner/priv", &GHAsset{ID: 42, Name: "priv.tar.gz", URL: "https://github.com/owner/priv/releases/download/v1.0.0/priv.tar.gz", Size: 4}, destPriv); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != "http://127.0.0.1:17664/repos/owner/priv/releases/assets/42" || gotAuth != "Bearer ghp_private_test" {
+		t.Fatalf("unexpected private proxy request: url=%s auth=%q", gotURL, gotAuth)
 	}
 }

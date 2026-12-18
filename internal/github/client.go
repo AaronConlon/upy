@@ -21,7 +21,23 @@ import (
 	"github.com/AaronConlon/upy/internal/log"
 )
 
-var apiBase = "https://api.github.com"
+const defaultAPIBase = "https://api.github.com"
+
+var apiBase = defaultAPIBase
+
+func effectiveAPIBase() (string, error) {
+	if apiBase != defaultAPIBase {
+		return apiBase, nil
+	}
+	proxyURL, enabled, err := config.ResolveGitHubProxyURL()
+	if err != nil {
+		return "", err
+	}
+	if enabled {
+		return proxyURL, nil
+	}
+	return apiBase, nil
+}
 
 // GHAsset Release 资产
 type GHAsset struct {
@@ -186,9 +202,13 @@ func ghGet(url, token string, allow404 bool) (*http.Response, error) {
 	return resp, nil
 }
 
-func repoFromPath(url string) string {
-	// /repos/owner/repo/releases?per_page=100
-	rest := strings.TrimPrefix(url, apiBase+"/repos/")
+func repoFromPath(rawURL string) string {
+	// .../repos/owner/repo/releases?per_page=100
+	idx := strings.Index(rawURL, "/repos/")
+	if idx == -1 {
+		return "?"
+	}
+	rest := rawURL[idx+len("/repos/"):]
 	parts := strings.SplitN(rest, "/", 3)
 	if len(parts) >= 2 {
 		return parts[0] + "/" + parts[1]
@@ -198,8 +218,12 @@ func repoFromPath(url string) string {
 
 // ListReleases 列出 repo 的 releases (排除 draft)
 func ListReleases(repo string) ([]GHRelease, error) {
+	base, err := effectiveAPIBase()
+	if err != nil {
+		return nil, err
+	}
 	tok := token(repo)
-	resp, err := ghGet(apiBase+"/repos/"+repo+"/releases?per_page=100", tok, false)
+	resp, err := ghGet(base+"/repos/"+repo+"/releases?per_page=100", tok, false)
 	if err != nil {
 		return nil, err
 	}
@@ -219,8 +243,12 @@ func ListReleases(repo string) ([]GHRelease, error) {
 
 // GetLatest 取最新正式 release (GitHub 的 latest)
 func GetLatest(repo string) (*GHRelease, error) {
+	base, err := effectiveAPIBase()
+	if err != nil {
+		return nil, err
+	}
 	tok := token(repo)
-	resp, err := ghGet(apiBase+"/repos/"+repo+"/releases/latest", tok, true)
+	resp, err := ghGet(base+"/repos/"+repo+"/releases/latest", tok, true)
 	if err != nil {
 		return nil, err
 	}
@@ -241,8 +269,12 @@ func GetLatest(repo string) (*GHRelease, error) {
 
 // GetByTag 按 tag 精确取 release
 func GetByTag(repo, tag string) (*GHRelease, error) {
+	base, err := effectiveAPIBase()
+	if err != nil {
+		return nil, err
+	}
 	tok := token(repo)
-	url := apiBase + "/repos/" + repo + "/releases/tags/" + tag
+	url := base + "/repos/" + repo + "/releases/tags/" + tag
 	resp, err := ghGet(url, tok, true)
 	if err != nil {
 		return nil, err
@@ -448,49 +480,77 @@ func (pr *progressReader) finish() {
 	}
 }
 
+func proxyPublicDownloadURL(proxyBase, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf(i18n.T("无效的 GitHub Release 公开下载地址: %s"), raw)
+	}
+	return strings.TrimRight(proxyBase, "/") + "/" + raw, nil
+}
+
 // DownloadAsset 下载资产到 dest (走 API 资产端点，失败时自动降级公开直链)
 func DownloadAsset(repo string, asset *GHAsset, dest string) error {
+	base, err := effectiveAPIBase()
+	if err != nil {
+		return err
+	}
+	proxyBase, proxyEnabled, _ := config.ResolveGitHubProxyURL()
+	if apiBase != defaultAPIBase {
+		proxyEnabled = false
+	}
+
+	publicDownloadURL := asset.URL
+	if proxyEnabled && publicDownloadURL != "" {
+		if proxied, err := proxyPublicDownloadURL(proxyBase, publicDownloadURL); err == nil {
+			publicDownloadURL = proxied
+		}
+	}
+
 	tok := token(repo)
 	if tok != "" {
-		// 具有 token，优先走 GitHub API 资产端点 (私有仓库必需)
-		url := fmt.Sprintf("%s/repos/%s/releases/assets/%d", apiBase, repo, asset.ID)
+		// 具有 token，优先走 GitHub API 资产端点 (私有仓库必需；开启 github.proxy_enabled 时自动经代理服务透传)
+		url := fmt.Sprintf("%s/repos/%s/releases/assets/%d", base, repo, asset.ID)
 		err := downloadToFile(url, tok, asset, dest)
 		if err == nil {
 			return nil
 		}
 		// 若 API 端点下载失败且存在公开下载直链，自动降级重试公开直链 (与 install.sh 保持一致)
-		if asset.URL != "" {
+		if publicDownloadURL != "" {
 			log.Info(fmt.Sprintf(i18n.T("API 资产端点下载失败 (%v)，正在降级尝试公开直链..."), log.Redact(err.Error())))
-			if err2 := downloadToFile(asset.URL, "", asset, dest); err2 == nil {
+			if err2 := downloadToFile(publicDownloadURL, "", asset, dest); err2 == nil {
 				return nil
 			}
 		}
 		return err
 	}
 
-	// 无 token，公开仓库直接通过 Browser Download URL 下载
-	if asset.URL == "" {
+	// 无 token，公开仓库直接通过 Browser Download URL 下载（开启代理时自动经 proxy_url 透传）
+	if publicDownloadURL == "" {
 		return fmt.Errorf(i18n.T("资产 %s 无公开下载地址，请配置 GitHub token"), asset.Name)
 	}
-	return downloadToFile(asset.URL, "", asset, dest)
+	return downloadToFile(publicDownloadURL, "", asset, dest)
 }
 
 // DownloadSelfUpdateAsset 仅转发 upy 公共 Release 资产，不携带 GitHub Token。
 // 保留现有下载重试、断点续传和大小检查，安装端仍执行 SHA-256 校验。
-func DownloadSelfUpdateAsset(asset *GHAsset, dest string) error {
-	proxyURL, err := selfUpdateProxyURL(asset.URL)
+func DownloadSelfUpdateAsset(proxyBase string, asset *GHAsset, dest string) error {
+	proxyURL, err := selfUpdateProxyURL(proxyBase, asset.URL)
 	if err != nil {
 		return err
 	}
 	return downloadToFile(proxyURL, "", asset, dest)
 }
 
-func selfUpdateProxyURL(raw string) (string, error) {
+func selfUpdateProxyURL(proxyBase, raw string) (string, error) {
+	normalizedBase, err := config.NormalizeProxyURL(proxyBase)
+	if err != nil {
+		return "", err
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !strings.HasPrefix(u.Path, "/AaronConlon/upy/releases/download/") {
 		return "", i18n.Error("自更新加速只支持 AaronConlon/upy 的 GitHub Release 公开下载地址")
 	}
-	return "https://ghfast.top/" + raw, nil
+	return normalizedBase + "/" + raw, nil
 }
 
 func downloadToFile(url, token string, asset *GHAsset, dest string) error {
@@ -668,7 +728,11 @@ func PeekLatestTagWithTimeout(repo string, timeout time.Duration) string {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/repos/"+repo+"/releases/latest", nil)
+	base, err := effectiveAPIBase()
+	if err != nil {
+		base = apiBase
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/repos/"+repo+"/releases/latest", nil)
 	if err != nil {
 		return ""
 	}

@@ -529,24 +529,84 @@ func TestLoadUserConfigServer(t *testing.T) {
 func TestUpdateProxyConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("UPY_CONFIG", path)
+	t.Setenv("UPY_PROXY_URL", "")
 	for _, tc := range []struct {
 		yaml    string
 		enabled bool
-	}{{"", false}, {"update: {}", false}, {"update:\n  proxy_enabled: false\n", false}, {"update:\n  proxy_enabled: true\n", true}} {
+		url     string
+	}{
+		{"", false, ""},
+		{"update: {}", false, ""},
+		{"update:\n  proxy_enabled: false\n", false, ""},
+		{"update:\n  proxy_enabled: true\n  proxy_url: upa.example.com\n", true, "upa.example.com"},
+	} {
 		if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := LoadUserConfig()
-		if err != nil || cfg.Update.ProxyEnabled != tc.enabled {
+		if err != nil || cfg.Update.ProxyEnabled != tc.enabled || cfg.Update.ProxyURL != tc.url {
 			t.Fatalf("config %q: %+v %v", tc.yaml, cfg, err)
 		}
 		if _, err := saveUserConfig(cfg); err != nil {
 			t.Fatal(err)
 		}
 		again, err := LoadUserConfig()
-		if err != nil || again.Update.ProxyEnabled != tc.enabled {
+		if err != nil || again.Update.ProxyEnabled != tc.enabled || again.Update.ProxyURL != tc.url {
 			t.Fatal("update option lost after saving config")
 		}
+	}
+}
+
+func TestProxyURLNormalizationAndResolution(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("UPY_CONFIG", path)
+	t.Setenv("UPY_PROXY_URL", "")
+
+	// Domain-only normalizes to https:// and trims trailing slash.
+	got, err := NormalizeProxyURL("upa.example.com/")
+	if err != nil || got != "https://upa.example.com" {
+		t.Fatalf("NormalizeProxyURL domain failed: %q %v", got, err)
+	}
+	got, err = NormalizeProxyURL("http://127.0.0.1:17664/")
+	if err != nil || got != "http://127.0.0.1:17664" {
+		t.Fatalf("NormalizeProxyURL local http failed: %q %v", got, err)
+	}
+	if _, err := NormalizeProxyURL(""); err == nil {
+		t.Fatal("expected error for empty proxy URL")
+	}
+	if _, err := NormalizeProxyURL("https://upa.example.com?token=1"); err == nil {
+		t.Fatal("expected error for proxy URL with query")
+	}
+
+	// github.proxy_enabled + github.proxy_url works for both GitHub and update fallback.
+	yamlCfg := "github:\n  proxy_enabled: true\n  proxy_url: http://127.0.0.1:17664/\n"
+	if err := os.WriteFile(path, []byte(yamlCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ghURL, ghEnabled, err := ResolveGitHubProxyURL()
+	if err != nil || !ghEnabled || ghURL != "http://127.0.0.1:17664" {
+		t.Fatalf("ResolveGitHubProxyURL failed: %q %v %v", ghURL, ghEnabled, err)
+	}
+	cfg, _ := LoadUserConfig()
+	updURL, updEnabled, err := ResolveUpdateProxyURL(cfg)
+	if err != nil || !updEnabled || updURL != "http://127.0.0.1:17664" {
+		t.Fatalf("ResolveUpdateProxyURL fallback failed: %q %v %v", updURL, updEnabled, err)
+	}
+
+	// update.proxy_enabled without any proxy_url returns error (no hardcoded ghfast.top).
+	if err := os.WriteFile(path, []byte("update:\n  proxy_enabled: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgNoURL, _ := LoadUserConfig()
+	if _, _, err := ResolveUpdateProxyURL(cfgNoURL); err == nil {
+		t.Fatal("expected error when update.proxy_enabled is true without proxy_url")
+	}
+
+	// UPY_PROXY_URL env overrides config.
+	t.Setenv("UPY_PROXY_URL", "custom.proxy.dev")
+	envURL, envEnabled, err := ResolveGitHubProxyURL()
+	if err != nil || !envEnabled || envURL != "https://custom.proxy.dev" {
+		t.Fatalf("UPY_PROXY_URL override failed: %q %v %v", envURL, envEnabled, err)
 	}
 }
 
