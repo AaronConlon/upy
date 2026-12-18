@@ -511,33 +511,69 @@ func SaveGitHubToken(owner, token string) (string, error) {
 	return saveUserConfig(cfg)
 }
 
-// ListLocalProjects 返回可用的本地项目。根目录丢失、不是目录或缺少 deploy.yaml 的记录会被自动清理。
+// ListLocalProjects 返回可用的本地项目。根目录丢失、不是目录或缺少 deploy.yaml 的记录会被自动清理；
+// 若项目目录下 deploy.yaml 的 name 已修改且无命名冲突，会自动同步更新注册表。
 func ListLocalProjects() ([]LocalProject, error) {
 	cfg, err := LoadUserConfig()
 	if err != nil {
 		return nil, err
 	}
 
-	projects := make([]LocalProject, 0, len(cfg.Projects))
-	seen := make(map[string]bool, len(cfg.Projects))
+	type candidate struct {
+		origName string
+		origRoot string
+		oldName  string
+		liveName string
+		absRoot  string
+	}
+
+	candidates := make([]candidate, 0, len(cfg.Projects))
+	seenRoots := make(map[string]bool, len(cfg.Projects))
+	liveCount := make(map[string]int, len(cfg.Projects))
 	changed := false
+
 	for _, project := range cfg.Projects {
-		name := strings.TrimSpace(project.Name)
+		oldName := strings.TrimSpace(project.Name)
 		root := strings.TrimSpace(project.Root)
-		if name == "" || root == "" {
+		if oldName == "" || root == "" {
 			changed = true
 			continue
 		}
 		absRoot, err := filepath.Abs(root)
-		if err != nil || !isProjectRoot(absRoot) || seen[name] {
+		if err != nil || !isProjectRoot(absRoot) || seenRoots[absRoot] {
 			changed = true
 			continue
 		}
-		if absRoot != project.Root || name != project.Name {
+		seenRoots[absRoot] = true
+		liveName := readDeployYAMLName(absRoot)
+		if liveName != "" {
+			liveCount[liveName]++
+		}
+		candidates = append(candidates, candidate{
+			origName: project.Name,
+			origRoot: project.Root,
+			oldName:  oldName,
+			liveName: liveName,
+			absRoot:  absRoot,
+		})
+	}
+
+	projects := make([]LocalProject, 0, len(candidates))
+	seenNames := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		name := c.oldName
+		if c.liveName != "" && liveCount[c.liveName] == 1 && !seenNames[c.liveName] {
+			name = c.liveName
+		}
+		if name == "" || seenNames[name] {
+			changed = true
+			continue
+		}
+		if c.absRoot != c.origRoot || name != c.origName {
 			changed = true
 		}
-		seen[name] = true
-		projects = append(projects, LocalProject{Name: name, Root: absRoot})
+		seenNames[name] = true
+		projects = append(projects, LocalProject{Name: name, Root: c.absRoot})
 	}
 
 	if changed {
@@ -547,6 +583,20 @@ func ListLocalProjects() ([]LocalProject, error) {
 		}
 	}
 	return projects, nil
+}
+
+func readDeployYAMLName(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "deploy.yaml"))
+	if err != nil {
+		return ""
+	}
+	var probe struct {
+		Name string `yaml:"name"`
+	}
+	if err := yaml.Unmarshal(data, &probe); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(probe.Name)
 }
 
 // SaveLocalProject 在 release 成功后保存项目名称及绝对根目录。同名或同根目录旧记录会被替换。

@@ -35,9 +35,10 @@ func CollectAll(candidateRoot string) ([]ProjectAnalysis, error) {
 		}
 		seenRoots[absRoot] = true
 
-		name = strings.TrimSpace(name)
-		if name == "" {
-			name = detectProjectName(absRoot)
+		if detected := detectProjectName(absRoot); detected != "" {
+			name = detected
+		} else {
+			name = strings.TrimSpace(name)
 		}
 		if name == "" {
 			name = filepath.Base(absRoot)

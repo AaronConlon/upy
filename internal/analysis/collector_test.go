@@ -207,3 +207,36 @@ func TestCollectAllPreservesAllRegisteredAndDiscoversSubdirs(t *testing.T) {
 		t.Errorf("expected CollectAll to be read-only and preserve config.yaml")
 	}
 }
+
+func TestCollectAllUsesLiveDeployYAMLName(t *testing.T) {
+	tmpHome := t.TempDir()
+	cfgPath := filepath.Join(tmpHome, "config.yaml")
+	t.Setenv("UPY_CONFIG", cfgPath)
+
+	projDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projDir, "deploy.yaml"), []byte("name: renamed-app\nrelease:\n  provider: github\n  repository: org/app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgYAML := "projects:\n  - name: old-app\n    root: " + projDir + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := CollectAll("")
+	if err != nil {
+		t.Fatalf("CollectAll failed: %v", err)
+	}
+	if len(got) != 1 || got[0].Name != "renamed-app" {
+		t.Fatalf("expected live deploy.yaml name 'renamed-app', got %+v", got)
+	}
+
+	// analysis 仍保持只读，不修改 config.yaml
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawCfg) != cfgYAML {
+		t.Errorf("expected CollectAll not to mutate config.yaml")
+	}
+}

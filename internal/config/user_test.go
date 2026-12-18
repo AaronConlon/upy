@@ -260,6 +260,63 @@ func TestUnregisterLocalProject(t *testing.T) {
 	}
 }
 
+func TestListLocalProjectsSyncsRenamedDeployYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	t.Setenv("UPY_CONFIG", path)
+
+	rootA := filepath.Join(dir, "projectA")
+	rootB := filepath.Join(dir, "projectB")
+	_ = os.MkdirAll(rootA, 0o755)
+	_ = os.MkdirAll(rootB, 0o755)
+	_ = os.WriteFile(filepath.Join(rootA, "deploy.yaml"), []byte("name: projectA\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(rootB, "deploy.yaml"), []byte("name: projectB\n"), 0o644)
+
+	if err := SaveLocalProject("projectA", rootA); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLocalProject("projectB", rootB); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 正常改名: projectA -> projectA-v2，应自动同步并写回 config.yaml
+	_ = os.WriteFile(filepath.Join(rootA, "deploy.yaml"), []byte("name: projectA-v2\n"), 0o644)
+
+	projects, err := ListLocalProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotByRoot := map[string]string{}
+	for _, p := range projects {
+		gotByRoot[p.Root] = p.Name
+	}
+	if gotByRoot[rootA] != "projectA-v2" || gotByRoot[rootB] != "projectB" {
+		t.Fatalf("期望同步改名为 projectA-v2，得到: %+v", projects)
+	}
+
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	persistedByRoot := map[string]string{}
+	for _, p := range cfg.Projects {
+		persistedByRoot[p.Root] = p.Name
+	}
+	if persistedByRoot[rootA] != "projectA-v2" {
+		t.Fatalf("期望改名结果已持久化到 config.yaml，得到: %+v", cfg.Projects)
+	}
+
+	// 2. 冲突改名: projectB 误改为与 projectA-v2 同名，不应误删任一项目
+	_ = os.WriteFile(filepath.Join(rootB, "deploy.yaml"), []byte("name: projectA-v2\n"), 0o644)
+	projects, err = ListLocalProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 2 {
+		t.Fatalf("命名冲突时不应丢弃项目，得到: %+v", projects)
+	}
+}
+
 func TestBarkChannelsFormats(t *testing.T) {
 	// 1. 单 token 标量
 	t.Run("ScalarToken", func(t *testing.T) {
