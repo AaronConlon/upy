@@ -11,41 +11,62 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// CollectAll 收集所有纳管项目的信息（包含可选的当前目录项目）
+// CollectAll 收集所有纳管项目的信息（只读加载配置，不自动删改 config.yaml；包含可选的当前目录或指定目录下的项目）
 func CollectAll(candidateRoot string) ([]ProjectAnalysis, error) {
-	localProjects, err := config.ListLocalProjects()
+	cfg, err := config.LoadUserConfig()
 	if err != nil {
-		localProjects = nil
+		return nil, err
 	}
 
-	seenRoots := make(map[string]bool, len(localProjects)+1)
-	seenNames := make(map[string]bool, len(localProjects)+1)
-
+	seenRoots := make(map[string]bool, len(cfg.Projects)+1)
 	var list []ProjectAnalysis
 
-	for _, lp := range localProjects {
-		absRoot, err := filepath.Abs(lp.Root)
+	addProject := func(name, root string) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			return
+		}
+		absRoot, err := filepath.Abs(root)
 		if err != nil {
-			absRoot = lp.Root
+			absRoot = filepath.Clean(root)
+		}
+		if seenRoots[absRoot] {
+			return
 		}
 		seenRoots[absRoot] = true
-		seenNames[lp.Name] = true
 
-		pa := CollectProject(lp.Name, absRoot)
-		list = append(list, pa)
+		name = strings.TrimSpace(name)
+		if name == "" {
+			name = detectProjectName(absRoot)
+		}
+		if name == "" {
+			name = filepath.Base(absRoot)
+		}
+
+		list = append(list, CollectProject(name, absRoot))
 	}
 
-	// 如果 candidateRoot 是有效的项目目录且未在登记列表中，自动加入分析范围
-	if candidateRoot != "" {
+	for _, lp := range cfg.Projects {
+		addProject(lp.Name, lp.Root)
+	}
+
+	// 如果 candidateRoot 是有效的项目目录且未在登记列表中，自动加入分析范围；
+	// 若其本身不是项目目录，则探测一层直接子目录中的 upy 项目。
+	if candidateRoot = strings.TrimSpace(candidateRoot); candidateRoot != "" {
 		absCandidate, err := filepath.Abs(candidateRoot)
-		if err == nil && !seenRoots[absCandidate] {
+		if err == nil {
 			if isProjectDir(absCandidate) {
-				name := detectProjectName(absCandidate)
-				if name == "" {
-					name = filepath.Base(absCandidate)
+				addProject("", absCandidate)
+			} else if entries, err := os.ReadDir(absCandidate); err == nil {
+				for _, entry := range entries {
+					if !entry.IsDir() {
+						continue
+					}
+					subDir := filepath.Join(absCandidate, entry.Name())
+					if isStrictProjectDir(subDir) {
+						addProject("", subDir)
+					}
 				}
-				pa := CollectProject(name, absCandidate)
-				list = append(list, pa)
 			}
 		}
 	}
@@ -198,8 +219,24 @@ func calculateSize(path string) int64 {
 }
 
 func isProjectDir(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "deploy.yaml"))
-	return err == nil && !info.IsDir()
+	if info, err := os.Stat(filepath.Join(dir, "deploy.yaml")); err == nil && !info.IsDir() {
+		return true
+	}
+	if info, err := os.Stat(filepath.Join(dir, "state.json")); err == nil && !info.IsDir() {
+		return true
+	}
+	return false
+}
+
+// isStrictProjectDir 用于父目录一层扫描，避免误把普通源码仓库里的 deploy.yaml 当作 upy 部署目录
+func isStrictProjectDir(dir string) bool {
+	if st, err := state.Read(dir); err == nil && st != nil && (st.CurrentVersion != "" || st.DeployedAt != "" || st.Type != "") {
+		return true
+	}
+	if _, err := config.ReadProjectConfig(dir); err == nil {
+		return true
+	}
+	return false
 }
 
 func detectProjectName(dir string) string {

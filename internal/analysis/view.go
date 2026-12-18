@@ -141,6 +141,9 @@ func RenderTerminal(report *AnalysisReport, showDetail bool) string {
 			ver = "-"
 		}
 		sb.WriteString(fmt.Sprintf(i18n.T("  📦 项目: %s (%s)\n"), log.Bold(ld.Name), log.Cyan(ver)))
+		if showDetail && ld.Root != "" {
+			sb.WriteString(i18n.T("  📁 目录: ") + log.Path(ld.Root) + "\n")
+		}
 
 		typeDesc := formatTypeDesc(ld.Type)
 		if ld.UnitName != "" {
@@ -236,14 +239,25 @@ func RenderTerminal(report *AnalysisReport, showDetail bool) string {
 	if showDetail && len(report.Projects) > 0 {
 		sb.WriteString(SectionHeader(i18n.T("各项目内部存储分布明细 (--detail)"), 72) + "\n")
 		for i, p := range report.Projects {
+			ver := p.CurrentVersion
+			if ver == "" {
+				ver = "-"
+			}
+			sizeStr := cleaner.FormatBytes(p.TotalBytes)
+			if p.IsMissingRoot {
+				sizeStr = i18n.T("目录丢失")
+			}
 			sb.WriteString(fmt.Sprintf("%d  %s (%s / %s) — %s %s\n",
 				i+1,
 				log.Bold(p.Name),
 				p.Type,
-				log.Cyan(p.CurrentVersion),
-				cleaner.FormatBytes(p.TotalBytes),
+				log.Cyan(ver),
+				sizeStr,
 				renderProjectBar(p.PercentOfMax, 20, colors[p.Name]),
 			))
+			if p.Root != "" {
+				sb.WriteString("   " + log.Dim(i18n.T("目录: ")) + log.Path(p.Root) + "\n")
+			}
 
 			// releases
 			relNote := ""

@@ -129,3 +129,81 @@ func TestCollectProjectMissingDirectory(t *testing.T) {
 		t.Errorf("expected TotalBytes to be 0, got %d", pa.TotalBytes)
 	}
 }
+
+func TestCollectAllPreservesAllRegisteredAndDiscoversSubdirs(t *testing.T) {
+	tmpHome := t.TempDir()
+	cfgPath := filepath.Join(tmpHome, "config.yaml")
+	t.Setenv("UPY_CONFIG", cfgPath)
+
+	workspace := t.TempDir()
+
+	// 1. 已登记项目 A（正常，有 deploy.yaml）
+	projA := filepath.Join(workspace, "proj-a")
+	_ = os.MkdirAll(projA, 0o755)
+	_ = os.WriteFile(filepath.Join(projA, "deploy.yaml"), []byte("name: app\nrelease:\n  provider: github\n  repository: org/app\n"), 0o644)
+
+	// 2. 已登记项目 B（与 A 同名但不同目录，且无 deploy.yaml 仅有 state.json）
+	projB := filepath.Join(workspace, "proj-b")
+	_ = os.MkdirAll(projB, 0o755)
+	stB, _ := json.Marshal(state.State{CurrentVersion: "v1.0.0", Type: "static", Status: "active"})
+	_ = os.WriteFile(filepath.Join(projB, "state.json"), stB, 0o644)
+
+	// 3. 已登记但目录丢失的项目 C
+	projMissing := filepath.Join(workspace, "proj-missing")
+
+	// 4. 未登记但在父目录下的项目 D（有合法 deploy.yaml）
+	projD := filepath.Join(workspace, "proj-d")
+	_ = os.MkdirAll(projD, 0o755)
+	_ = os.WriteFile(filepath.Join(projD, "deploy.yaml"), []byte("name: unregistered-d\nrelease:\n  provider: github\n  repository: org/d\n"), 0o644)
+
+	// 5. 普通非 upy 目录（含无关 deploy.yaml），不应被父目录扫描误收
+	nonUpy := filepath.Join(workspace, "random-repo")
+	_ = os.MkdirAll(nonUpy, 0o755)
+	_ = os.WriteFile(filepath.Join(nonUpy, "deploy.yaml"), []byte("kind: Deployment\n"), 0o644)
+
+	cfgYAML := "projects:\n" +
+		"  - name: app\n    root: " + projA + "\n" +
+		"  - name: app\n    root: " + projB + "\n" +
+		"  - name: gone\n    root: " + projMissing + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := CollectAll(workspace)
+	if err != nil {
+		t.Fatalf("CollectAll failed: %v", err)
+	}
+
+	byRoot := make(map[string]ProjectAnalysis, len(got))
+	for _, p := range got {
+		byRoot[p.Root] = p
+	}
+
+	if len(got) != 4 {
+		t.Fatalf("expected 4 projects (proj-a, proj-b, proj-missing, proj-d), got %d: %+v", len(got), got)
+	}
+	if _, ok := byRoot[projA]; !ok {
+		t.Errorf("missing registered project A (%s)", projA)
+	}
+	if _, ok := byRoot[projB]; !ok {
+		t.Errorf("missing same-name bundle-only project B (%s)", projB)
+	}
+	if p, ok := byRoot[projMissing]; !ok || !p.IsMissingRoot || p.Status != "missing" {
+		t.Errorf("expected missing-root project C to be reported, got %+v", p)
+	}
+	if p, ok := byRoot[projD]; !ok || p.Name != "unregistered-d" {
+		t.Errorf("expected unregistered subdir project D to be discovered, got %+v", p)
+	}
+	if _, ok := byRoot[nonUpy]; ok {
+		t.Errorf("expected non-upy directory %s to be ignored", nonUpy)
+	}
+
+	// 确认 config.yaml 未被只读分析修改或删条目
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawCfg) != cfgYAML {
+		t.Errorf("expected CollectAll to be read-only and preserve config.yaml")
+	}
+}

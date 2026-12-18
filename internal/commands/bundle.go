@@ -53,5 +53,10 @@ func Bundle(args BundleArgs) error {
 	if err != nil {
 		return err
 	}
+	if projectName != "" {
+		if err := config.SaveLocalProject(projectName, args.Root); err != nil {
+			log.Warn(i18n.T("部署成功，但无法记录本地项目: ") + err.Error())
+		}
+	}
 	return nil
 }

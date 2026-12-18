@@ -3,9 +3,12 @@ package commands
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/AaronConlon/upy/internal/analysis"
+	"github.com/AaronConlon/upy/internal/config"
 	"github.com/AaronConlon/upy/internal/i18n"
 )
 
@@ -20,7 +23,14 @@ type AnalysisArgs struct {
 
 // Analysis 执行 analysis 命令
 func Analysis(args AnalysisArgs) error {
-	projects, err := analysis.CollectAll(args.Root)
+	candidateRoot := strings.TrimSpace(args.Root)
+	if candidateRoot == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			candidateRoot = cwd
+		}
+	}
+
+	projects, err := analysis.CollectAll(candidateRoot)
 	if err != nil {
 		return fmt.Errorf(i18n.T("收集项目信息失败: %w"), err)
 	}
@@ -33,10 +43,25 @@ func Analysis(args AnalysisArgs) error {
 				matched = append(matched, p)
 			}
 		}
+		if len(matched) == 0 {
+			for _, p := range projects {
+				if strings.EqualFold(p.Name, targetName) {
+					matched = append(matched, p)
+				}
+			}
+		}
 
 		if len(matched) == 0 {
 			// 尝试将 targetName 视为本地路径探测
-			pa := analysis.CollectProject(targetName, targetName)
+			absTarget := targetName
+			if abs, err := filepath.Abs(targetName); err == nil {
+				absTarget = abs
+			}
+			displayName := filepath.Base(absTarget)
+			if cfg, err := config.ReadProjectConfig(absTarget); err == nil && strings.TrimSpace(cfg.Name) != "" {
+				displayName = strings.TrimSpace(cfg.Name)
+			}
+			pa := analysis.CollectProject(displayName, absTarget)
 			if !pa.IsMissingRoot {
 				matched = append(matched, pa)
 			}

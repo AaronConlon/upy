@@ -96,4 +96,18 @@ release:
 			t.Fatalf("expected Analysis --sort %s to succeed, got: %v", sortOpt, err)
 		}
 	}
+
+	// 9. 测试不传 Root 时自动包含当前工作目录项目，且支持大小写不敏感匹配项目名
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWd) }()
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("UPY_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	if err := Analysis(AnalysisArgs{ProjectName: "TEST-ANALYSIS-APP"}); err != nil {
+		t.Fatalf("expected Analysis without --root to discover cwd project case-insensitively, got: %v", err)
+	}
 }

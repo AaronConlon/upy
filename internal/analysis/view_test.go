@@ -62,6 +62,7 @@ func TestRenderTerminalAndDetail(t *testing.T) {
 		MaxProjectName: "app-large",
 		LatestDeploy: &ProjectAnalysis{
 			Name:           "app-small",
+			Root:           "/srv/app-small",
 			CurrentVersion: "v1.2.0",
 			Type:           "system",
 			UnitName:       "upy-app-small.service",
@@ -71,6 +72,7 @@ func TestRenderTerminalAndDetail(t *testing.T) {
 		Projects: []ProjectAnalysis{
 			{
 				Name:            "app-large",
+				Root:            "/srv/app-large",
 				Type:            "docker",
 				CurrentVersion:  "v2.0.0",
 				TotalBytes:      1000 * 1024 * 1024,
@@ -84,6 +86,7 @@ func TestRenderTerminalAndDetail(t *testing.T) {
 			},
 			{
 				Name:           "app-small",
+				Root:           "/srv/app-small",
 				Type:           "system",
 				CurrentVersion: "v1.2.0",
 				TotalBytes:     500 * 1024 * 1024,
@@ -117,6 +120,13 @@ func TestRenderTerminalAndDetail(t *testing.T) {
 	}
 	if !strings.Contains(outDetail, "├── releases/") {
 		t.Errorf("expected sub-tree breakdown in detail output")
+	}
+	plainDetail := stripANSI(outDetail)
+	if !strings.Contains(plainDetail, "目录: /srv/app-large") {
+		t.Errorf("expected project directory path for app-large in detail output:\n%s", plainDetail)
+	}
+	if !strings.Contains(plainDetail, "目录: /srv/app-small") {
+		t.Errorf("expected project directory path for app-small in detail output:\n%s", plainDetail)
 	}
 }
 
