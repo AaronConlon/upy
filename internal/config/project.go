@@ -5,6 +5,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -12,11 +13,115 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ReleaseFilter 资产文件名关键词过滤规则（仅支持显式对象形态 {include, exclude}）。
+// 匹配不区分大小写，支持子串与 */?/[...] 通配符。
+type ReleaseFilter struct {
+	Include []string `yaml:"include,omitempty"`
+	Exclude []string `yaml:"exclude,omitempty"`
+}
+
+// IsActive 返回是否配置了任意包含或排除过滤规则
+func (rf *ReleaseFilter) IsActive() bool {
+	return rf != nil && (len(rf.Include) > 0 || len(rf.Exclude) > 0)
+}
+
+// MatchAsset 判断资产文件名是否满足过滤规则（不区分大小写，含 *?[] 时按 Glob 匹配，否则按子串匹配）
+func (rf *ReleaseFilter) MatchAsset(assetName string) bool {
+	if !rf.IsActive() {
+		return true
+	}
+	if len(rf.Include) > 0 {
+		matched := false
+		for _, p := range rf.Include {
+			if matchAssetPattern(assetName, p) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	for _, p := range rf.Exclude {
+		if matchAssetPattern(assetName, p) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchAssetPattern(assetName, pattern string) bool {
+	name := strings.ToLower(strings.TrimSpace(assetName))
+	pat := strings.ToLower(strings.TrimSpace(pattern))
+	if pat == "" {
+		return true
+	}
+	if strings.ContainsAny(pat, "*?[") {
+		ok, err := path.Match(pat, name)
+		return err == nil && ok
+	}
+	return strings.Contains(name, pat)
+}
+
+func validateFilterPatterns(field string, patterns []string) error {
+	for _, p := range patterns {
+		if strings.ContainsAny(p, "*?[") {
+			if _, err := path.Match(strings.ToLower(p), ""); err != nil {
+				return fmt.Errorf(i18n.T("deploy.yaml 无效: %s 包含非法通配符 %q (%v)"), field, p, err)
+			}
+		}
+	}
+	return nil
+}
+
 // ProjectRelease 描述 bundle 来源
 type ProjectRelease struct {
-	Provider   string `yaml:"provider"`
-	Repository string `yaml:"repository"` // owner/repo
-	Asset      string `yaml:"asset"`      // 默认 bundle.zip
+	Provider      string         `yaml:"provider"`
+	Repository    string         `yaml:"repository"` // owner/repo
+	Asset         string         `yaml:"asset"`      // 默认 bundle.zip
+	Filter        *ReleaseFilter `yaml:"filter,omitempty"`
+	assetExplicit bool
+}
+
+// AssetExplicit 返回用户是否在 deploy.yaml 中显式配置了 release.asset
+func (r *ProjectRelease) AssetExplicit() bool {
+	return r != nil && r.assetExplicit
+}
+
+// EffectiveFilter 返回归一化与去重后的生效过滤规则
+func (r *ProjectRelease) EffectiveFilter() *ReleaseFilter {
+	if r == nil || r.Filter == nil {
+		return nil
+	}
+	inc := dedupStrings(r.Filter.Include)
+	exc := dedupStrings(r.Filter.Exclude)
+	if len(inc) == 0 && len(exc) == 0 {
+		return nil
+	}
+	return &ReleaseFilter{
+		Include: inc,
+		Exclude: exc,
+	}
+}
+
+func dedupStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // ProjectReleases 保留策略 (清理逻辑目前只保留当前版本, keep 仅作配置兼容)
@@ -172,6 +277,19 @@ func ReadProjectConfig(root string) (*ProjectConfig, error) {
 	}
 	if strings.TrimSpace(cfg.Release.Asset) == "" {
 		cfg.Release.Asset = "bundle.zip"
+		cfg.Release.assetExplicit = false
+	} else {
+		cfg.Release.Asset = strings.TrimSpace(cfg.Release.Asset)
+		cfg.Release.assetExplicit = true
+	}
+	if eff := cfg.Release.EffectiveFilter(); eff != nil {
+		if err := validateFilterPatterns("release.filter.include", eff.Include); err != nil {
+			return nil, err
+		}
+		if err := validateFilterPatterns("release.filter.exclude", eff.Exclude); err != nil {
+			return nil, err
+		}
+		cfg.Release.Filter = eff
 	}
 	if cfg.Releases.Keep <= 0 {
 		cfg.Releases.Keep = 1

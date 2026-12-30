@@ -111,53 +111,92 @@ language: zh-CN # 支持 en、zh-CN，默认 en
 
 ## 如何初始化
 
-如果你的项目托管在 **GitHub 私有仓库**，需要配置 GitHub Token 才能拉取 Release 资产。`upy` 支持全局默认 Token 以及按组织/个人归属的多 Token 自动路由。
+如果你的项目托管在 **GitHub 私有仓库**，需要配置 GitHub Personal Access Token（PAT）才能查询 Release 与下载产物资产。
 
-### 1. 命令行快速配置
+### 1. GitHub PAT 最小权限说明
+
+强烈推荐创建 **Fine-grained Personal Access Token**（`GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens`），并仅授权给需要部署的仓库。**只需要 2 项只读仓库权限即可，无需任何写入权限**：
+
+| 仓库权限 (Repository permissions) | 权限级别 | 用途 |
+| :--- | :--- | :--- |
+| **Metadata** | `Read-only` | GitHub 强制基础只读权限（创建时默认勾选） |
+| **Contents** | `Read-only` | 读取 GitHub Releases 列表并下载私有 Release 资产 |
+
+### 2. 命令行快速配置（推荐按账号前缀配置 `tokens`）
+
+推荐在 `~/.upy/config.yaml` 中使用 **`github.tokens` 按账号/组织前缀显式映射**，键名直接对应项目 `deploy.yaml` 中 `release.repository: <owner>/<repo>` 的 `<owner>` 前缀（不区分大小写），个人账号与多组织仓库天然隔离、一目了然：
 
 ```bash
-# 设置全局默认 Token
-upy init ghp_your_default_token
+# [推荐] 为指定组织设置专属 Token（账号前缀: MyOrg）
+upy init MyOrg github_pat_org_readonly_xxx
 
-# 为指定组织（如 MyOrg）设置专属 Token
-upy init MyOrg ghp_org_token
+# [推荐] 为个人账号设置专属 Token（账号前缀: AaronConlon）
+upy init AaronConlon github_pat_personal_readonly_xxx
 
-# 为个人用户名（如 AaronConlon）设置专属 Token
-upy init AaronConlon ghp_personal_token
-
-# 交互式引导配置（密码密文输入）
+# 交互式引导配置（密文输入）
 upy init
+
+# 可选兜底默认 Token（仅当仓库归属未在 github.tokens 中匹配时回退使用）
+upy init github_pat_default_fallback_xxx
 ```
 
-配置会自动保存至 `~/.upy/config.yaml` 并将权限严格限制为 `600`。
+配置会自动保存至 `~/.upy/config.yaml`，并将文件权限严格限制为 `600`（可通过环境变量 `UPY_CONFIG` 覆盖路径）。
 
-### 2. 配置文件说明 (`~/.upy/config.yaml`)
+### 3. 全局配置文件完整示例 (`~/.upy/config.yaml`)
 
-可手动新建或修改配置文件，同时支持配置部署完成后的通知推送：
+完整双语模板见仓库根目录 [config.example.yaml](config.example.yaml)：
 
 ```yaml
+# CLI 语言: en (默认) | zh-CN（单次临时覆盖: UPY_LANG=zh-CN）
+language: zh-CN
+
 github:
-  # 全局默认兜底 Token（可选）
-  token: ghp_default_xxx
-
-  # 多组织 / 个人专属 Token 映射（可选，拉取对应仓库时优先使用）
+  # [推荐] 按 GitHub 账号/组织前缀映射 Token，对应 deploy.yaml 的 "<owner>/repo" 前缀（不区分大小写）
+  # 例如: "MyOrg/my-api" -> tokens.MyOrg，"AaronConlon/demo" -> tokens.AaronConlon
   tokens:
-    MyOrg: ghp_org_xxx
-    AaronConlon: ghp_personal_xxx
+    MyOrg: github_pat_org_readonly_xxx           # 组织前缀（如 github.com/MyOrg/*）
+    AaronConlon: github_pat_personal_readonly_xxx # 个人用户名（如 github.com/AaronConlon/*）
 
+  # [可选兜底] 仅当仓库归属未在上方 tokens 中匹配时回退使用（也支持环境变量 DEPLOY_GITHUB_TOKEN）
+  # token: github_pat_default_fallback_xxx
+
+  # 自定义 GitHub Release 代理加速（如自部署的 upa，支持公开与私有仓库；可用 UPY_PROXY_URL 覆盖）
+  proxy_enabled: false
+  proxy_url: "https://upa.example.com"
+
+# 整机全局兜底通知（与各项目 deploy.yaml 合并并自动去重，项目级配置优先）
 notify:
-  enabled: true # 可选总开关 (默认开启)
+  enabled: true                                  # 全局通知开关（默认开启）
   bark:
-    # 格式 1: 支持多人接收设备 Token 或完整 Bark 推送 URL 列表
-    - your-bark-device-key-1
-    - https://api.day.app/your-bark-device-key-2
+    serverUrl: "https://api.day.app"             # 官方或自建 Bark 服务地址
+    group: "upy.host-alerts"                     # 默认推送分组
+    sound: "bell"                                # 默认提示音
+    icon: "https://example.com/upy-icon.png"     # 可选通知图标 URL
+    level: "active"                              # active | timeSensitive | critical
+    users:
+      - name: "运维值班"
+        token: "your-bark-device-key"            # Bark 设备 Key 或完整 URL（兼容别名 deviceKey）
+        level: "timeSensitive"                   # 用户级覆盖外层通用字段
 
-    # 格式 2: 完整配置对象 (支持自定义音效、推送分组或自建 Bark 服务)
-    - name: 运维值班
-      serverUrl: https://api.day.app
-      token: on-call-device-key
-      group: upy.production
-      sound: chime
+# upy server 守护进程、CI/CD 入站 Webhook 与 TOTP 2FA Web 控制台
+server:
+  listen: "127.0.0.1:8999"                       # 反代模式建议仅绑定回环地址
+  token: "your-global-api-secret-token"          # 全局 API 鉴权 Token
+  public_url: "https://deploy.example.com"       # 生成外部访问日志链接的基础 URL
+  max_log_history: 30                            # 每个项目保留的最大历史日志份数（默认 30）
+  totp_max_views: 5                              # 终端 upy server auth 二维码最大展示次数（默认 5）
+  # totp_secret: "JBSWY3DPEHPK3PXP"              # 可选显式固定 Base32 密钥（缺省自动生成到 totp.json）
+
+# upy 自身升级与后台版本检测
+update:
+  check: true                                    # 命令执行后后台低优先级检查新版本（UPY_NO_UPDATE_CHECK=1 可关闭）
+  proxy_enabled: false                           # 开启自更新下载加速
+  # proxy_url: "https://upa.example.com"         # 可选；未填时自动复用 github.proxy_url
+
+# 本机已登记项目注册表（由 upy release 自动维护，通常无需手改）
+# projects:
+#   - name: my-api-service
+#     root: /opt/my-api-service
 ```
 
 ---
@@ -166,42 +205,80 @@ notify:
 
 ### 1. 服务器端项目配置
 
-在目标服务器的项目根目录（例如 `/var/www/my-app` 或 `/opt/my-api`）下创建一个 `deploy.yaml` 文件：
+在目标服务器的项目根目录（例如 `/var/www/my-app` 或 `/opt/my-api`）下创建一个 `deploy.yaml` 文件。该文件**仅保存在服务器根目录**，不要打包进 `bundle.zip`（包内清单请使用 `upy.yaml`）。完整双语模板见 [deploy.example.yaml](deploy.example.yaml)：
 
 ```yaml
-name: my-app
-release:
-  provider: github
-  repository: owner/repo      # GitHub 仓库路径 (组织/仓库名)
-  asset: bundle.zip          # 资产文件名（可选，默认 bundle.zip，支持正则/模糊匹配）
+# [必填] 项目名称（用于本机注册表与 Webhook 路由 `/api/v1/webhook/{name}`）
+name: my-api-service
 
-# 可选: Bundle 压缩包保留策略 (默认最多保留 3 个，支持设置范围 0~100)
+# [必填] GitHub Release 产物来源
+release:
+  provider: github                               # 仅支持 github
+  repository: MyOrg/my-api-service               # 必须为 owner/repo，自动匹配 ~/.upy/config.yaml 中 github.tokens.<owner>
+  asset: bundle.zip                              # 默认 bundle.zip，支持精确名 / Glob(*?[]) / 项目名+版本号模糊匹配
+  # [可选] 按资产文件名关键词过滤多资源仓库版本（不区分大小写，支持子串与 *?[] 通配符）
+  # 同时作用于 `upy release` 交互选择、`upy release list` 与 `upy release latest` / `upy deploy`
+  filter:
+    include: ["api", "my-api-*"]                 # 保留包含匹配资产的版本（多关键词命中任一即可）
+    exclude: ["beta", "*-debug*"]                # 排除含干扰词的资产
+
+# [可选] Bundle 压缩包保留策略（默认 3，合法范围 0~100；支持简写 bundles: 3 或单数别名 bundle: 3）
 bundles:
   keep: 3
 
-# 可选: 历史版本目录保留策略 (清理逻辑默认保留当前与上一版本)
+# [可选] 历史版本目录保留策略（兼容字段；清理逻辑固定保留当前版本与上一稳定版本）
 releases:
   keep: 1
 
-# 可选: 项目级独立配置 Bark 通知接收人 (与全局 ~/.upy/config.yaml 智能合并并自动去重)
-notify:
-  bark:
-    - alice-device-key
-    - https://api.day.app/bob-device-key
-    - name: 核心架构组
-      token: arch-device-key
-      sound: bell
-
-# 若为 system 类型部署，可额外指定系统运行账号（可选，防提权）
+# [可选] 原生系统服务配置（仅 type: system 生效；严格校验账号存在，拒绝静默提权为 root）
 service:
-  user: my-app
-  group: my-app
-  unit: upy-my-app.service
+  user: my-api
+  group: my-api
+  unit: upy-my-api-service.service
 
-# 可选: bundle 解密配置 (若在公开 Release 存放了加密 bundle，配置解密密码即可自动纯 Go 原生解密)
+# [可选] 约定备份与部署前自动热备
+backup:
+  script: scripts/backup.sh                      # 缺省自动探测 backup.sh -> scripts/backup.sh -> bin/backup.sh
+  dir: backups                                   # 归档目录（默认 backups）
+  retention: 7                                   # 自动轮转保留最新 N 份（默认 7）
+  timeout: 15m                                   # 超时时间（支持 30s, 5m, 15m, 1h）
+  beforeDeploy: true                             # Prepare 后、停旧服务前自动执行一次热备
+  onFailure: abort                               # 部署前备份失败策略: abort（默认中止）| warn（告警继续）
+
+# [可选] 项目级出站通知（与全局 ~/.upy/config.yaml 智能合并并自动去重）
+notify:
+  enabled: true                                  # 设为 false 将同时静默本项目通知与全局 Bark 通知
+  bark:
+    serverUrl: "https://api.day.app"
+    group: "my-api-service"
+    sound: "chime"
+    level: "active"
+    users:
+      - name: "后端负责人"
+        token: "DEVICE_KEY_ALICE"
+        sound: "glass"                           # 覆盖外层通用 sound
+      - name: "值班运维"
+        token: "DEVICE_KEY_BOB"
+        serverUrl: "https://bark.ops.internal"
+        level: "timeSensitive"
+  webhook:
+    - url: "https://ops.example.com/api/deploy-webhook"
+      secret: "out_whsec_hmac_sha256_secret"     # 自动注入 X-Upy-Signature: sha256=<hex>
+      headers:
+        X-Environment: "production"
+      enabled: true
+
+# [可选] 入站 CI/CD Webhook 触发密钥（POST /api/v1/webhook/{name}，注意与 notify.webhook 区分）
+webhook:
+  secret: "whsec_your_strong_random_inbound_secret"
+
+# [可选] bundle 解密密码（若公开 Release 上传了加密包时配置，纯 Go AES-256-GCM 自动解密）
 crypto:
   password: "your-strong-password"
 ```
+
+> **多资源仓库过滤说明（`release.filter`）**：  
+> 当单个 GitHub 仓库同时发布多个应用或平台的 Release（例如 Monorepo 同时含 `web-*`、`api-*` 或桌面端安装包）时，可在 `deploy.yaml` 中显式配置 `release.filter` 对象（`include` / `exclude` 字符串数组）。规则按**资产文件名**匹配（不区分大小写，支持子串及 `*`/`?`/`[...]` 通配符），统一作用于 `upy release` 交互选择、`upy release list` 以及 `upy release latest` / `upy deploy`（自动定位最新匹配的正式版），彻底去除列表杂音。
 
 > **Nginx 配置提示（SPA 静态站点）**：  
 > 将 Nginx 的 `root` 指向项目根目录下的 `current` 软链即可，例如：`root /var/www/my-app/current;`。每次发布新版本，`upy` 会自动原子切换该软链。
@@ -420,10 +497,10 @@ echo "数据库导出成功！"
 
 ```yaml
 name: my-app
-type: docker
-docker:
-  mode: compose
-  composeFile: docker-compose.yml
+release:
+  provider: github
+  repository: MyOrg/my-app
+  asset: bundle.zip
 
 # 压缩包与历史版本保留策略（可选）
 bundles:
@@ -435,8 +512,10 @@ releases:
 backup:
   script: backup.sh            # 自定义脚本路径（相对项目根目录，缺省自动探测）
   dir: backups                 # 备份产物归档目录（相对项目根目录，默认 backups）
-  retention: 7                 # 自动轮转保留的最大备份份数（默认 7，0 表示不自动清理）
+  retention: 7                 # 自动轮转保留的最大备份份数（默认 7）
   timeout: 15m                 # 备份最大超时时间（默认 15m，支持 30s, 5m, 1h）
+  beforeDeploy: true           # 部署切换服务前自动执行一次热备
+  onFailure: abort             # 部署前备份失败策略: abort（默认中止）| warn（告警继续）
 ```
 
 ### 5. 常用备份命令
@@ -656,7 +735,8 @@ notify:
 
 ```yaml
 github:
-  token: ghp_xxxxxx
+  tokens:
+    MyOrg: github_pat_org_readonly_xxx
 
 # 机器全局通知渠道
 notify:
@@ -761,10 +841,10 @@ upy server stop
 
 ```yaml
 name: my-api-service
-type: system
-target:
-  os: linux
-  arch: amd64
+release:
+  provider: github
+  repository: MyOrg/my-api-service
+  asset: bundle-linux-amd64.zip
 
 # 入站 CI 触发配置
 webhook:

@@ -112,51 +112,93 @@ The installer accepts `--lang en` or `--lang zh-CN`, uses it for installation me
 
 ## Initialization
 
-If your project is hosted in a **private GitHub repository**, configure your GitHub Token to allow `upy` to download Release assets. `upy` supports a global fallback token as well as multi-token routing based on organization or username.
+If your project is hosted in a **private GitHub repository**, configure a GitHub Personal Access Token (PAT) so `upy` can query Releases and download assets.
 
-### 1. Quick CLI Setup
+### 1. Minimal GitHub PAT Permissions
+
+We strongly recommend creating a **Fine-grained Personal Access Token** (`GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens`) scoped only to your target repositories. You only need **2 read-only repository permissions** — no write permissions are required:
+
+| Repository Permission | Access Level | Purpose |
+| :--- | :--- | :--- |
+| **Metadata** | `Read-only` | Mandatory base permission required by GitHub |
+| **Contents** | `Read-only` | Query GitHub Releases API and download Release assets |
+
+### 2. Quick CLI Setup (Recommended: Keyed by Account Prefix)
+
+We recommend configuring tokens **per GitHub account / organization prefix** under `github.tokens`, matching the `<owner>` prefix in `release.repository: <owner>/<repo>` (case-insensitive). This keeps personal and organization repositories cleanly isolated:
 
 ```bash
-# Set global default token
-upy init ghp_your_default_token
+# [Recommended] Set an organization-specific token (prefix: MyOrg)
+upy init MyOrg github_pat_org_readonly_xxx
 
-# Set organization-specific token (e.g., MyOrg)
-upy init MyOrg ghp_org_token
+# [Recommended] Set a personal account token (prefix: AaronConlon)
+upy init AaronConlon github_pat_personal_readonly_xxx
 
-# Set user-specific token (e.g., AaronConlon)
-upy init AaronConlon ghp_personal_token
-
-# Interactive setup (masked password input)
+# Interactive setup (masked input)
 upy init
+
+# Optional fallback token (used only when an owner is not listed under github.tokens)
+upy init github_pat_default_fallback_xxx
 ```
 
-Configuration is securely written to `~/.upy/config.yaml` with file permissions restricted to `600`.
+Configuration is securely written to `~/.upy/config.yaml` with file permissions restricted to `600` (path can be overridden via `UPY_CONFIG`).
 
-### 2. Configuration Reference (`~/.upy/config.yaml`)
+### 3. Complete Global Configuration Reference (`~/.upy/config.yaml`)
+
+See [config.example.yaml](config.example.yaml) for a bilingual template covering every supported field:
 
 ```yaml
+# CLI language: en (default) | zh-CN (single-run override: UPY_LANG=zh-CN)
+language: en
+
 github:
-  # Global fallback token (optional)
-  token: ghp_default_xxx
-
-  # Organization / user-specific tokens (optional, prioritized by repo owner)
+  # [Recommended] Per-account/org prefix mapping matching "<owner>/repo" (case-insensitive)
+  # e.g. "MyOrg/my-api" -> tokens.MyOrg, "AaronConlon/demo" -> tokens.AaronConlon
   tokens:
-    MyOrg: ghp_org_xxx
-    AaronConlon: ghp_personal_xxx
+    MyOrg: github_pat_org_readonly_xxx
+    AaronConlon: github_pat_personal_readonly_xxx
 
+  # [Optional fallback] Only used if the repository owner is not matched in tokens above
+  # (env fallback: DEPLOY_GITHUB_TOKEN)
+  # token: github_pat_default_fallback_xxx
+
+  # Custom GitHub Release proxy (e.g. self-hosted upa; env override: UPY_PROXY_URL)
+  proxy_enabled: false
+  proxy_url: "https://upa.example.com"
+
+# Host-wide fallback notifications (merged & deduplicated with project deploy.yaml)
 notify:
-  enabled: true # Optional master switch (defaults to true)
+  enabled: true                                  # Global switch (defaults to true)
   bark:
-    # Format 1: Multi-recipient device tokens or full URLs
-    - your-bark-device-key-1
-    - https://api.day.app/your-bark-device-key-2
+    serverUrl: "https://api.day.app"             # Official or self-hosted Bark URL
+    group: "upy.host-alerts"                     # Default push group
+    sound: "bell"                                # Default sound
+    icon: "https://example.com/upy-icon.png"     # Optional icon URL
+    level: "active"                              # active | timeSensitive | critical
+    users:
+      - name: "SRE On-Call"
+        token: "your-bark-device-key"            # Device key or full Bark URL (alias: deviceKey)
+        level: "timeSensitive"                   # Per-user override
 
-    # Format 2: Detailed channels with custom sound, group, or self-hosted server
-    - name: DevOps On-Call
-      serverUrl: https://api.day.app
-      token: on-call-device-key
-      group: upy.production
-      sound: chime
+# upy server daemon, CI/CD inbound webhook & TOTP 2FA Web console
+server:
+  listen: "127.0.0.1:8999"                       # Loopback recommended behind reverse proxy
+  token: "your-global-api-secret-token"          # Global API Bearer Token
+  public_url: "https://deploy.example.com"       # Base URL for external log links
+  max_log_history: 30                            # Max retained log files per project (default: 30)
+  totp_max_views: 5                              # Max `upy server auth` QR views (default: 5)
+  # totp_secret: "JBSWY3DPEHPK3PXP"              # Optional fixed Base32 secret (auto-generated if omitted)
+
+# upy self-update & background version check
+update:
+  check: true                                    # Post-command version check (env: UPY_NO_UPDATE_CHECK=1)
+  proxy_enabled: false                           # Accelerate `upy update` downloads
+  # proxy_url: "https://upa.example.com"         # Optional; falls back to github.proxy_url if omitted
+
+# Local project registry (auto-maintained by `upy release`; no manual edits required)
+# projects:
+#   - name: my-api-service
+#     root: /opt/my-api-service
 ```
 
 ---
@@ -165,42 +207,80 @@ notify:
 
 ### 1. Server-Side Project Configuration
 
-Create a `deploy.yaml` in your project's server root directory (e.g., `/var/www/my-app` or `/opt/my-api`):
+Create a `deploy.yaml` in your project's server root directory (e.g., `/var/www/my-app` or `/opt/my-api`). Keep this file **only on the server** — do not pack it into `bundle.zip` (bundles use `upy.yaml`). See [deploy.example.yaml](deploy.example.yaml) for the bilingual full-featured template:
 
 ```yaml
-name: my-app
-release:
-  provider: github
-  repository: owner/repo      # GitHub repo (owner/name)
-  asset: bundle.zip          # Asset name (defaults to bundle.zip, supports regex/wildcard)
+# [Required] Project name (used in host registry & `/api/v1/webhook/{name}`)
+name: my-api-service
 
-# Optional: Bundle archive retention (default: 3, allowed: 0~100)
+# [Required] GitHub Release source
+release:
+  provider: github                               # Only "github" is supported
+  repository: MyOrg/my-api-service               # Must be "owner/repo"; matches ~/.upy/config.yaml github.tokens.<owner>
+  asset: bundle.zip                              # Default: bundle.zip; supports exact, glob (*?[]), or fuzzy match
+  # [Optional] Filter multi-resource repo releases by asset filename (case-insensitive, substring or *?[] glob)
+  # Applies to `upy release`, `upy release list`, and `upy release latest` / `upy deploy`
+  filter:
+    include: ["api", "my-api-*"]                 # Keep releases containing an asset matching any include rule
+    exclude: ["beta", "*-debug*"]                # Exclude matching assets from selection & download
+
+# [Optional] Bundle archive retention (default: 3, range: 0~100; shorthand: `bundles: 3` or `bundle: 3`)
 bundles:
   keep: 3
 
-# Optional: Release directory retention (default: keep current and previous releases)
+# [Optional] Release directory retention (compatibility field; engine always keeps active + previous)
 releases:
   keep: 1
 
-# Optional: Project-level multi-recipient Bark notifications
-notify:
-  bark:
-    - alice-device-key
-    - https://api.day.app/bob-device-key
-    - name: Team SRE
-      token: sre-device-key
-      sound: bell
-
-# Optional for system native services: dedicated service account to prevent root escalation
+# [Optional] Systemd native service settings (only for `type: system` bundles; prevents silent root escalation)
 service:
-  user: my-app
-  group: my-app
-  unit: upy-my-app.service
+  user: my-api
+  group: my-api
+  unit: upy-my-api-service.service
 
-# Optional: bundle decryption password (if encrypted bundles are uploaded to public releases)
+# [Optional] Convention backup & pre-deploy automatic hot backup
+backup:
+  script: scripts/backup.sh                      # Auto-probes backup.sh -> scripts/backup.sh -> bin/backup.sh if omitted
+  dir: backups                                   # Archive directory (default: backups)
+  retention: 7                                   # Auto-rotate and keep latest N archives (default: 7)
+  timeout: 15m                                   # Safety timeout (30s, 5m, 15m, 1h)
+  beforeDeploy: true                             # Auto-backup after Prepare & before stopping old service
+  onFailure: abort                               # Pre-deploy backup failure policy: abort (default) | warn
+
+# [Optional] Project-level outbound notifications (merged & deduplicated with ~/.upy/config.yaml)
+notify:
+  enabled: true                                  # Set false to silence both project and global Bark alerts
+  bark:
+    serverUrl: "https://api.day.app"
+    group: "my-api-service"
+    sound: "chime"
+    level: "active"
+    users:
+      - name: "Backend Lead"
+        token: "DEVICE_KEY_ALICE"
+        sound: "glass"                           # Overrides shared sound
+      - name: "Ops On-Call"
+        token: "DEVICE_KEY_BOB"
+        serverUrl: "https://bark.ops.internal"
+        level: "timeSensitive"
+  webhook:
+    - url: "https://ops.example.com/api/deploy-webhook"
+      secret: "out_whsec_hmac_sha256_secret"     # Adds X-Upy-Signature: sha256=<hex>
+      headers:
+        X-Environment: "production"
+      enabled: true
+
+# [Optional] Inbound CI/CD Webhook secret for `POST /api/v1/webhook/{name}`
+webhook:
+  secret: "whsec_your_strong_random_inbound_secret"
+
+# [Optional] Bundle decryption password (AES-256-GCM; for encrypted bundles in public releases)
 crypto:
   password: "your-strong-password"
 ```
+
+> **Multi-Resource Repository Filtering (`release.filter`)**:  
+> When a single GitHub repository hosts releases for multiple apps or targets (e.g. monorepos with `web-*`, `api-*`, desktop installers), configure `release.filter` using the explicit `{ include: [...], exclude: [...] }` object syntax. Both lists match **asset filenames** (case-insensitive substring or `*`/`?`/`[...]` glob) and automatically filter noise across `upy release` interactive selection, `upy release list`, and `upy release latest` / `upy deploy` (selecting the newest matching stable release). Releases lacking a matching bundle asset are hidden automatically.
 
 > **Nginx Tip for SPA Sites**:  
 > Point Nginx's `root` directive to the `current` symlink in your project folder: `root /var/www/my-app/current;`. `upy` switches this symlink atomically during deployment.
@@ -419,10 +499,10 @@ echo "Database export completed successfully!"
 
 ```yaml
 name: my-app
-type: docker
-docker:
-  mode: compose
-  composeFile: docker-compose.yml
+release:
+  provider: github
+  repository: MyOrg/my-app
+  asset: bundle.zip
 
 # Archive and release retention (optional)
 bundles:
@@ -434,8 +514,10 @@ releases:
 backup:
   script: backup.sh            # Custom script path (relative to project root)
   dir: backups                 # Archive directory (defaults to backups/)
-  retention: 7                 # Retain latest N archives (default: 7, 0 disables auto-pruning)
+  retention: 7                 # Retain latest N archives (default: 7)
   timeout: 15m                 # Maximum timeout (supports 30s, 5m, 1h)
+  beforeDeploy: true           # Auto-backup before stopping old service during deploy
+  onFailure: abort             # Failure policy: abort (default) | warn
 ```
 
 ### 5. Common Backup Commands
@@ -657,7 +739,8 @@ Host-wide notification channels (e.g. SRE / DevOps on-call) active by default ac
 
 ```yaml
 github:
-  token: ghp_xxxxxx
+  tokens:
+    MyOrg: github_pat_org_readonly_xxx
 
 # Host-wide fallback notifications
 notify:
@@ -762,10 +845,10 @@ Configure `webhook.secret` inside the project's `deploy.yaml`:
 
 ```yaml
 name: my-api-service
-type: system
-target:
-  os: linux
-  arch: amd64
+release:
+  provider: github
+  repository: MyOrg/my-api-service
+  asset: bundle-linux-amd64.zip
 
 # Inbound webhook trigger configuration
 webhook:

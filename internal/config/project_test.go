@@ -278,3 +278,131 @@ backup:
 		})
 	}
 }
+
+func TestReadProjectConfigReleaseFilter(t *testing.T) {
+	t.Run("显式对象形态 filter{include, exclude} 与通配符/去重", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := []byte(`name: portal
+release:
+  provider: github
+  repository: acme/monorepo
+  asset: "*-linux-amd64.zip"
+  filter:
+    include:
+      - "web"
+      - "admin-*"
+      - "WEB"
+    exclude:
+      - "beta"
+      - "*-debug*"
+      - "BETA"
+`)
+		if err := os.WriteFile(filepath.Join(dir, "deploy.yaml"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := ReadProjectConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.Release.AssetExplicit() {
+			t.Fatal("显式设置 asset 时 AssetExplicit() 应为 true")
+		}
+		f := cfg.Release.EffectiveFilter()
+		if !f.IsActive() || len(f.Include) != 2 || len(f.Exclude) != 2 {
+			t.Fatalf("期望去重后 2 个 include 与 2 个 exclude, 得到: %+v", f)
+		}
+		if !f.MatchAsset("WEB-linux-amd64.zip") {
+			t.Fatal("WEB-linux-amd64.zip 应大小写不敏感匹配")
+		}
+		if !f.MatchAsset("Admin-Console-linux-amd64.zip") {
+			t.Fatal("admin-* 应匹配 Admin-Console-linux-amd64.zip")
+		}
+		if f.MatchAsset("web-beta-linux-amd64.zip") {
+			t.Fatal("含 beta 的资产应被 exclude 排除")
+		}
+		if f.MatchAsset("admin-debug-linux-amd64.zip") {
+			t.Fatal("匹配 *-debug* 的资产应被 exclude 排除")
+		}
+		if f.MatchAsset("api-linux-amd64.zip") {
+			t.Fatal("api 资产不应匹配 web / admin-*")
+		}
+	})
+
+	t.Run("仅配置 include 且未显式设置 asset", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := []byte(`name: portal
+release:
+  provider: github
+  repository: acme/monorepo
+  filter:
+    include: ["web"]
+`)
+		if err := os.WriteFile(filepath.Join(dir, "deploy.yaml"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := ReadProjectConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Release.AssetExplicit() {
+			t.Fatal("未显式设置 asset 时 AssetExplicit() 应为 false")
+		}
+		f := cfg.Release.EffectiveFilter()
+		if !f.IsActive() || !f.MatchAsset("web-v1.0.zip") || f.MatchAsset("api-v1.0.zip") {
+			t.Fatalf("仅 include 过滤异常: %+v", f)
+		}
+	})
+
+	t.Run("拒绝各种非显式简写语法", func(t *testing.T) {
+		cases := []struct {
+			name string
+			yaml string
+		}{
+			{
+				name: "filter 直接写字符串",
+				yaml: "name: portal\nrelease:\n  provider: github\n  repository: acme/monorepo\n  filter: \"web\"\n",
+			},
+			{
+				name: "filter 直接写数组",
+				yaml: "name: portal\nrelease:\n  provider: github\n  repository: acme/monorepo\n  filter: [\"web\", \"admin\"]\n",
+			},
+			{
+				name: "include 直接写字符串而非数组",
+				yaml: "name: portal\nrelease:\n  provider: github\n  repository: acme/monorepo\n  filter:\n    include: \"web\"\n",
+			},
+			{
+				name: "exclude 直接写字符串而非数组",
+				yaml: "name: portal\nrelease:\n  provider: github\n  repository: acme/monorepo\n  filter:\n    exclude: \"beta\"\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "deploy.yaml"), []byte(tc.yaml), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ReadProjectConfig(dir); err == nil {
+					t.Fatalf("期望拒绝简写 %q，但解析成功", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("非法 glob 通配符报错", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := []byte(`name: portal
+release:
+  provider: github
+  repository: acme/monorepo
+  filter:
+    include: ["[unclosed"]
+`)
+		if err := os.WriteFile(filepath.Join(dir, "deploy.yaml"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ReadProjectConfig(dir)
+		if err == nil || !filepathContains(err.Error(), "release.filter.include") {
+			t.Fatalf("期望非法 glob 报错, 得到: %v", err)
+		}
+	})
+}

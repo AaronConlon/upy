@@ -71,6 +71,7 @@
       <nav aria-label="Main navigation">
         <a href="#features">Features</a
         ><a href="#start">Install</a
+        ><a href="#config">Config</a
         ><a href="https://github.com/AaronConlon/upy#readme">Docs ↗</a
         ><a href="https://github.com/AaronConlon/upy">GitHub ↗</a>
         <a href="./zh.html" class="lang-switch" aria-label="Switch to Chinese">中文</a>
@@ -1352,6 +1353,242 @@ $ upy log --list             <span class="comment"># List all log files and size
             </div>
           </div>
         </article>
+      </section>
+      <section
+        class="config-reference wrap"
+        id="config"
+        aria-labelledby="config-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">Configuration Reference</p>
+          <h2 id="config-title">Two root configs, minimal PAT permissions.</h2>
+          <p>
+            Host-wide settings live in <code>~/.upy/config.yaml</code> (with <code>github.tokens</code> keyed by GitHub account/org prefix),
+            while each server deployment directory keeps its own <code>&lt;project-root&gt;/deploy.yaml</code> — cleanly separated from the bundle's <code>upy.yaml</code>.
+          </p>
+        </div>
+
+        <div class="bark-callout">
+          <div class="bark-callout-header">
+            <div class="bark-callout-title">
+              <span class="bark-badge">Minimal Permissions</span>
+              <span>GitHub Fine-grained PAT &amp; Account-Prefix Routing</span>
+            </div>
+            <a
+              class="bark-link"
+              href="https://github.com/AaronConlon/upy/blob/main/config.example.yaml"
+              target="_blank"
+              rel="noopener noreferrer"
+              >config.example.yaml ↗</a
+            >
+          </div>
+          <p class="bark-callout-desc">
+            For private repositories, create a <strong>Fine-grained Personal Access Token</strong> scoped only to target repos. Only <strong>2 read-only repository permissions</strong> are required — zero write permissions needed. Configure tokens under <code>github.tokens</code> keyed by GitHub <strong>account or organization prefix</strong> (matching <code>&lt;owner&gt;</code> in <code>release.repository: &lt;owner&gt;/&lt;repo&gt;</code>) via <code>upy init &lt;owner&gt; &lt;token&gt;</code>.
+          </p>
+          <div class="pat-perms" aria-label="Required GitHub PAT permissions">
+            <div class="pat-perm-pill"><strong>Metadata</strong><span>Read-only</span></div>
+            <div class="pat-perm-pill"><strong>Contents</strong><span>Read-only</span></div>
+            <div class="pat-perm-pill"><strong>CLI</strong><code>upy init &lt;owner&gt; &lt;token&gt;</code></div>
+          </div>
+        </div>
+
+        <div class="deploy-showcase" id="config-showcase">
+          <div class="showcase-header">
+            <div class="showcase-header-intro">
+              <h4>Complete Full-Featured Configuration Examples</h4>
+              <p>Switch between host global config and server project root config. Every supported field is documented inline.</p>
+            </div>
+            <div class="showcase-tabs" role="tablist" aria-label="Configuration Files">
+              <button type="button" role="tab" class="showcase-tab is-active" id="tab-cfg-user" aria-selected="true" aria-controls="panel-cfg-user">
+                <span class="tab-badge">01</span>
+                <span class="tab-text">
+                  <strong>~/.upy/config.yaml</strong>
+                  <small>Host Global · github.tokens · Server · Update</small>
+                </span>
+              </button>
+              <button type="button" role="tab" class="showcase-tab" id="tab-cfg-project" aria-selected="false" aria-controls="panel-cfg-project">
+                <span class="tab-badge">02</span>
+                <span class="tab-text">
+                  <strong>&lt;project-root&gt;/deploy.yaml</strong>
+                  <small>Server Project · Backup · Notify · Webhook · Crypto</small>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Panel 1: ~/.upy/config.yaml -->
+          <div class="showcase-panel is-active" id="panel-cfg-user" role="tabpanel" aria-labelledby="tab-cfg-user">
+            <div class="showcase-step-card">
+              <div class="step-card-header">
+                <div class="step-card-title"><span>01</span> Host Global Root Config <span>chmod 600</span></div>
+                <div class="step-card-actions">
+                  <span class="step-card-file">~/.upy/config.yaml</span>
+                  <button type="button" class="btn-card-copy" data-copy="cfg-user-code-en">Copy YAML</button>
+                </div>
+              </div>
+              <pre><code id="cfg-user-code-en"><span class="comment"># CLI language: en (default) | zh-CN (single-run override: UPY_LANG=zh-CN)</span>
+language: en
+
+github:
+  <span class="comment"># [Recommended] Keyed by GitHub account/org prefix matching "&lt;owner&gt;/repo" (case-insensitive)</span>
+  <span class="comment"># Fine-grained PAT only needs: Metadata (Read-only) + Contents (Read-only)</span>
+  tokens:
+    MyOrg: github_pat_org_readonly_xxx           <span class="comment"># Matches github.com/MyOrg/*</span>
+    AaronConlon: github_pat_personal_readonly_xxx <span class="comment"># Matches github.com/AaronConlon/*</span>
+
+  <span class="comment"># [Optional fallback] Used only if owner is not listed under tokens above</span>
+  <span class="comment"># token: github_pat_default_fallback_xxx</span>
+
+  <span class="comment"># Custom GitHub Release proxy (e.g. upa; env override: UPY_PROXY_URL)</span>
+  proxy_enabled: false
+  proxy_url: "https://upa.example.com"
+
+<span class="comment"># Host-wide fallback notifications (merged &amp; deduplicated with project deploy.yaml)</span>
+notify:
+  enabled: true
+  bark:
+    serverUrl: "https://api.day.app"
+    group: "upy.host-alerts"
+    sound: "bell"
+    icon: "https://example.com/upy-icon.png"
+    level: "active"
+    users:
+      - name: "SRE On-Call"
+        token: "your-bark-device-key"
+        level: "timeSensitive"
+
+<span class="comment"># upy server daemon, CI/CD inbound webhook &amp; TOTP 2FA Web console</span>
+server:
+  listen: "127.0.0.1:8999"                       <span class="comment"># Loopback recommended behind reverse proxy</span>
+  token: "your-global-api-secret-token"          <span class="comment"># Global API Bearer Token</span>
+  public_url: "https://deploy.example.com"       <span class="comment"># Base URL for external log links</span>
+  max_log_history: 30                            <span class="comment"># Retained logs per project (default: 30)</span>
+  totp_max_views: 5                              <span class="comment"># Max `upy server auth` QR views (default: 5)</span>
+  <span class="comment"># totp_secret: "JBSWY3DPEHPK3PXP"              # Optional fixed Base32 TOTP secret</span>
+
+<span class="comment"># Self-update &amp; background version check</span>
+update:
+  check: true                                    <span class="comment"># Env disable: UPY_NO_UPDATE_CHECK=1</span>
+  proxy_enabled: false                           <span class="comment"># Accelerate `upy update` downloads</span>
+  <span class="comment"># proxy_url: "https://upa.example.com"         # Falls back to github.proxy_url if omitted</span>
+
+<span class="comment"># Auto-maintained by `upy release` (stale paths auto-pruned, renamed projects auto-synced)</span>
+<span class="comment"># projects:</span>
+<span class="comment">#   - name: my-api-service</span>
+<span class="comment">#     root: /opt/my-api-service</span></code></pre>
+            </div>
+
+            <div class="showcase-guarantees">
+              <div class="guarantee-item">
+                <span class="guarantee-icon" aria-hidden="true">✓</span>
+                <div><strong>Explicit Account-Prefix Routing:</strong> <code>github.tokens.&lt;owner&gt;</code> matches repo prefixes case-insensitively, keeping personal and org tokens cleanly isolated.</div>
+              </div>
+              <div class="guarantee-item">
+                <span class="guarantee-icon" aria-hidden="true">✓</span>
+                <div><strong>Read-Only Least Privilege:</strong> Only <code>Metadata: Read-only</code> and <code>Contents: Read-only</code> are required on Fine-grained PATs — no write scopes needed.</div>
+              </div>
+              <div class="guarantee-item">
+                <span class="guarantee-icon" aria-hidden="true">✓</span>
+                <div><strong>Custom Path &amp; Strict Permissions:</strong> Saved automatically with mode <code>0600</code>; override location anytime via <code>UPY_CONFIG=/path/to/config.yaml</code>.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: <project-root>/deploy.yaml -->
+          <div class="showcase-panel" id="panel-cfg-project" role="tabpanel" aria-labelledby="tab-cfg-project" hidden>
+            <div class="showcase-step-card">
+              <div class="step-card-header">
+                <div class="step-card-title"><span>02</span> Server Project Root Config <span>Server-only, never packed in bundle</span></div>
+                <div class="step-card-actions">
+                  <span class="step-card-file">&lt;project-root&gt;/deploy.yaml</span>
+                  <button type="button" class="btn-card-copy" data-copy="cfg-project-code-en">Copy YAML</button>
+                </div>
+              </div>
+              <pre><code id="cfg-project-code-en"><span class="comment"># [Required] Project name (host registry &amp; `/api/v1/webhook/{name}`)</span>
+name: my-api-service
+
+<span class="comment"># [Required] GitHub Release source (matches ~/.upy/config.yaml github.tokens.&lt;owner&gt;)</span>
+release:
+  provider: github                               <span class="comment"># Only "github" is supported</span>
+  repository: MyOrg/my-api-service               <span class="comment"># Must be "owner/repo"</span>
+  asset: "bundle.zip"                            <span class="comment"># Exact name, glob (*?[]), or fuzzy match</span>
+  <span class="comment"># [Optional] Filter multi-resource repo releases by asset filename (select / list / latest)</span>
+  filter:
+    include: ["api", "my-api-*"]                 <span class="comment"># Case-insensitive substring or *?[] glob</span>
+    exclude: ["beta", "*-debug*"]                <span class="comment"># Exclude unwanted assets</span>
+
+<span class="comment"># [Optional] Bundle archive retention (default: 3, range: 0~100; shorthand: `bundles: 3`)</span>
+bundles:
+  keep: 3
+
+<span class="comment"># [Optional] Release directory retention (engine always keeps active + previous)</span>
+releases:
+  keep: 1
+
+<span class="comment"># [Optional] Systemd native service settings (only for `type: system` bundles)</span>
+service:
+  user: my-api                                   <span class="comment"># Verified to exist; refuses silent root fallback</span>
+  group: my-api
+  unit: upy-my-api-service.service
+
+<span class="comment"># [Optional] Convention backup &amp; pre-deploy automatic hot backup</span>
+backup:
+  script: scripts/backup.sh                      <span class="comment"># Auto-probes backup.sh if omitted</span>
+  dir: backups                                   <span class="comment"># Archive directory (default: backups)</span>
+  retention: 7                                   <span class="comment"># Keep latest N archives (default: 7)</span>
+  timeout: 15m                                   <span class="comment"># Safety timeout (30s, 5m, 15m, 1h)</span>
+  beforeDeploy: true                             <span class="comment"># Auto-backup before stopping live service</span>
+  onFailure: abort                               <span class="comment"># abort (default) | warn</span>
+
+<span class="comment"># [Optional] Project-level outbound notifications (merged &amp; deduplicated with global Bark)</span>
+notify:
+  enabled: true                                  <span class="comment"># Set false to mute both project &amp; global alerts</span>
+  bark:
+    serverUrl: "https://api.day.app"
+    group: "my-api-service"
+    sound: "chime"
+    level: "active"
+    users:
+      - name: "Backend Lead"
+        token: "DEVICE_KEY_ALICE"
+        sound: "glass"
+      - name: "Ops On-Call"
+        token: "DEVICE_KEY_BOB"
+        serverUrl: "https://bark.ops.internal"
+        level: "timeSensitive"
+  webhook:
+    - url: "https://ops.example.com/api/deploy-webhook"
+      secret: "out_whsec_hmac_sha256_secret"     <span class="comment"># Adds X-Upy-Signature: sha256=&lt;hex&gt;</span>
+      headers:
+        Authorization: "Bearer ops-token"
+        X-Environment: "production"
+      enabled: true
+
+<span class="comment"># [Optional] Inbound CI/CD Webhook trigger secret (`POST /api/v1/webhook/{name}`)</span>
+webhook:
+  secret: "whsec_your_strong_random_inbound_secret"
+
+<span class="comment"># [Optional] Pure-Go AES-256-GCM decryption password for encrypted bundles</span>
+crypto:
+  password: "your-strong-bundle-decrypt-password"</code></pre>
+            </div>
+
+            <div class="showcase-guarantees">
+              <div class="guarantee-item">
+                <span class="guarantee-icon" aria-hidden="true">✓</span>
+                <div><strong>Decoupled from Bundle <code>upy.yaml</code>:</strong> Server secrets (<code>webhook.secret</code>, <code>crypto.password</code>, <code>service.user</code>) stay strictly on the server and never enter Git or zip artifacts.</div>
+              </div>
+              <div class="guarantee-item">
+                <span class="guarantee-icon" aria-hidden="true">✓</span>
+                <div><strong>Inbound vs Outbound Webhooks:</strong> Top-level <code>webhook.secret</code> authenticates incoming CI triggers, while <code>notify.webhook</code> dispatches signed outbound status events.</div>
+              </div>
+              <div class="guarantee-item">
+                <span class="guarantee-icon" aria-hidden="true">✓</span>
+                <div><strong>Multi-Resource Asset Filtering:</strong> Explicit <code>release.filter: { include: [...], exclude: [...] }</code> filters by asset filename (case-insensitive substring &amp; <code>*?[]</code> glob) across <code>upy release</code>, <code>list</code>, and <code>latest</code> — removing unrelated release noise.</div>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
       <section class="closing">
         <div class="wrap closing-inner">

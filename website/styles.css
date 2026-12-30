@@ -1445,3 +1445,67 @@ figcaption > span:last-child {
   padding: 10px 0 0;
 }
 
+/* ============================================================
+   根目录配置参考与 GitHub PAT 权限模块 (Configuration Reference)
+   ============================================================ */
+.config-reference {
+  padding-bottom: 90px;
+}
+.config-reference .bark-callout {
+  margin-top: 32px;
+}
+.config-reference .deploy-showcase {
+  margin-top: 24px;
+}
+.pat-perms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
+.pat-perm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-ink);
+}
+.pat-perm-pill span {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: #e6f4ea;
+  color: #137333;
+  font-weight: 600;
+}
+.step-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btn-card-copy {
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 3px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all var(--dur-fast) var(--ease-out);
+}
+.btn-card-copy:hover {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+@media (max-width: 700px) {
+  .config-reference {
+    padding-bottom: 54px;
+  }
+}
+

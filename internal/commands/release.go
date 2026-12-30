@@ -43,7 +43,7 @@ func Release(args ReleaseArgs) error {
 	}
 
 	if args.Target == "list" {
-		return listReleaseHistory(cfg.Release.Repository)
+		return listReleaseHistory(cfg)
 	}
 
 	proceed, err := resolveServerConflict(cfg.Name, args.Root)
@@ -55,6 +55,7 @@ func Release(args ReleaseArgs) error {
 	}
 
 	var release *github.GHRelease
+	var asset *github.GHAsset
 	switch {
 	case args.Target == "":
 		log.Step(i18n.T("正在列出 ") + log.Sky(cfg.Release.Repository) + i18n.T(" 的版本..."))
@@ -66,15 +67,21 @@ func Release(args ReleaseArgs) error {
 			return fmt.Errorf(i18n.T("仓库 %s 没有任何已发布版本。"), cfg.Release.Repository)
 		}
 
-		st, _ := state.Read(args.Root)
-		bundlesDir := filepath.Join(args.Root, "bundles")
-		repoShort := ""
-		if parts := strings.Split(cfg.Release.Repository, "/"); len(parts) == 2 {
-			repoShort = parts[1]
+		matched := filterReleasesForProject(rels, cfg)
+		if len(matched) == 0 {
+			return fmt.Errorf(i18n.T("仓库 %s 的 %d 个版本中均未找到符合条件的资产（请检查 deploy.yaml 中的 release.asset / release.filter 配置）。"), cfg.Release.Repository, len(rels))
+		}
+		if hidden := len(rels) - len(matched); hidden > 0 {
+			log.Info(fmt.Sprintf(i18n.T("已按资产规则过滤掉 %d 个无关版本，当前可选 %d 个版本"), hidden, len(matched)))
 		}
 
-		opts := make([]ui.SelectOption, len(rels))
-		for i, r := range rels {
+		st, _ := state.Read(args.Root)
+		bundlesDir := filepath.Join(args.Root, "bundles")
+
+		opts := make([]ui.SelectOption, len(matched))
+		for i, item := range matched {
+			r := item.Release
+			a := item.Asset
 			badge := ""
 			warn := ""
 			hint := r.Name
@@ -85,30 +92,25 @@ func Release(args ReleaseArgs) error {
 				badge = i18n.T("(上一稳定版本 / ROLLBACK)")
 			}
 
-			asset, findErr := github.FindAsset(&r, cfg.Release.Asset, cfg.Name, repoShort)
-			if findErr != nil {
-				warn = i18n.T("⚠️ 缺少 bundle 资产")
-			} else {
-				cacheName := asset.Name
-				if !assetNameHasTag(asset.Name, r.Tag) {
-					cacheName = r.Tag + "-" + asset.Name
+			cacheName := a.Name
+			if !assetNameHasTag(a.Name, r.Tag) {
+				cacheName = r.Tag + "-" + a.Name
+			}
+			localZip := filepath.Join(bundlesDir, cacheName)
+			if fi, err := os.Stat(localZip); err == nil && fi.Size() > 0 {
+				pkgVer := bundle.ReadPackageJSONVersionFromZip(localZip)
+				if pkgVer != "" {
+					normTag := strings.TrimPrefix(r.Tag, "v")
+					normPkg := strings.TrimPrefix(pkgVer, "v")
+					if normTag != normPkg {
+						warn = fmt.Sprintf("⚠️ (package: %s)", pkgVer)
+					}
 				}
-				localZip := filepath.Join(bundlesDir, cacheName)
-				if fi, err := os.Stat(localZip); err == nil && fi.Size() > 0 {
-					pkgVer := bundle.ReadPackageJSONVersionFromZip(localZip)
-					if pkgVer != "" {
-						normTag := strings.TrimPrefix(r.Tag, "v")
-						normPkg := strings.TrimPrefix(pkgVer, "v")
-						if normTag != normPkg {
-							warn = fmt.Sprintf("⚠️ (package: %s)", pkgVer)
-						}
-					}
-					hint = fmt.Sprintf(i18n.T("[已缓存 %s] %s"), humanSize(fi.Size()), r.Name)
-				} else {
-					hint = fmt.Sprintf("%s（%s）", asset.Name, humanSize(asset.Size))
-					if r.Name != "" && r.Name != r.Tag {
-						hint += " · " + r.Name
-					}
+				hint = fmt.Sprintf(i18n.T("[已缓存 %s] %s"), humanSize(fi.Size()), r.Name)
+			} else {
+				hint = fmt.Sprintf("%s（%s）", a.Name, humanSize(a.Size))
+				if r.Name != "" && r.Name != r.Tag {
+					hint += " · " + r.Name
 				}
 			}
 
@@ -123,10 +125,11 @@ func Release(args ReleaseArgs) error {
 		if err != nil {
 			return err
 		}
-		release = &rels[idx]
+		release = &matched[idx].Release
+		asset = matched[idx].Asset
 	case args.Target == "latest":
 		log.Step(i18n.T("正在获取 ") + log.Sky(cfg.Release.Repository) + i18n.T(" 的最新版本..."))
-		release, err = github.GetLatest(cfg.Release.Repository)
+		release, asset, err = resolveLatestRelease(cfg, github.GetLatest, github.ListReleases)
 		if err != nil {
 			return err
 		}
@@ -139,14 +142,11 @@ func Release(args ReleaseArgs) error {
 	}
 	log.Ok(i18n.T("已选择版本 ") + log.Green(release.Tag))
 
-	// 资产名不固定 (如 "项目名-版本tag-日期.zip"): 先精确匹配, 未命中则按 项目名+版本号 模糊匹配
-	repoShort := ""
-	if parts := strings.Split(cfg.Release.Repository, "/"); len(parts) == 2 {
-		repoShort = parts[1]
-	}
-	asset, err := github.FindAsset(release, cfg.Release.Asset, cfg.Name, repoShort)
-	if err != nil {
-		return err
+	if asset == nil {
+		asset, err = matchProjectAsset(release, cfg)
+		if err != nil {
+			return err
+		}
 	}
 
 	// 在读写 bundles/ 缓存和下载资产前先获取项目排他锁，防止与并发进程互相删除或重复下载；
@@ -211,7 +211,151 @@ func Release(args ReleaseArgs) error {
 	return nil
 }
 
-func listReleaseHistory(repo string) error {
+type matchedRelease struct {
+	Release github.GHRelease
+	Asset   *github.GHAsset
+}
+
+func repoShortName(repository string) string {
+	if parts := strings.Split(repository, "/"); len(parts) == 2 {
+		return parts[1]
+	}
+	return ""
+}
+
+// matchProjectAsset 先按 release.filter 过滤资产文件名，再按 release.asset 定位目标资产。
+// 若未显式配置 release.asset 且配置了 release.filter 包含规则，则在过滤后的资产中自动挑选 .zip / .zip.enc 压缩包。
+func matchProjectAsset(release *github.GHRelease, cfg *config.ProjectConfig) (*github.GHAsset, error) {
+	if release == nil {
+		return nil, i18n.Error("Release 信息为空")
+	}
+	filter := cfg.Release.EffectiveFilter()
+	candidate := *release
+	if filter.IsActive() {
+		eligible := make([]github.GHAsset, 0, len(release.Assets))
+		for _, a := range release.Assets {
+			if filter.MatchAsset(a.Name) {
+				eligible = append(eligible, a)
+			}
+		}
+		if len(eligible) == 0 {
+			return nil, fmt.Errorf(i18n.T("版本 %s 中没有符合资产过滤条件的资产。"), release.Tag)
+		}
+		candidate.Assets = eligible
+	}
+
+	asset, err := github.FindAsset(&candidate, cfg.Release.Asset, cfg.Name, repoShortName(cfg.Release.Repository))
+	if err == nil {
+		return asset, nil
+	}
+	if !cfg.Release.AssetExplicit() && filter != nil && len(filter.Include) > 0 {
+		if picked := pickFilteredArchiveAsset(&candidate); picked != nil {
+			return picked, nil
+		}
+	}
+	return nil, err
+}
+
+func pickFilteredArchiveAsset(release *github.GHRelease) *github.GHAsset {
+	var archives []*github.GHAsset
+	for i := range release.Assets {
+		a := &release.Assets[i]
+		lower := strings.ToLower(a.Name)
+		if strings.HasSuffix(lower, ".zip") || strings.HasSuffix(lower, ".zip.enc") {
+			archives = append(archives, a)
+		}
+	}
+	if len(archives) == 0 {
+		return nil
+	}
+	if len(archives) == 1 {
+		return archives[0]
+	}
+	tagLower := strings.ToLower(release.Tag)
+	normTag := strings.TrimPrefix(tagLower, "v")
+	for _, a := range archives {
+		if strings.Contains(strings.ToLower(a.Name), tagLower) {
+			return a
+		}
+	}
+	if normTag != "" {
+		for _, a := range archives {
+			if strings.Contains(strings.ToLower(a.Name), normTag) {
+				return a
+			}
+		}
+	}
+	return archives[0]
+}
+
+// filterReleasesForProject 按资产过滤与匹配规则筛选可用版本，保留原始发布倒序。
+func filterReleasesForProject(rels []github.GHRelease, cfg *config.ProjectConfig) []matchedRelease {
+	out := make([]matchedRelease, 0, len(rels))
+	for _, r := range rels {
+		a, err := matchProjectAsset(&r, cfg)
+		if err != nil {
+			continue
+		}
+		out = append(out, matchedRelease{Release: r, Asset: a})
+	}
+	return out
+}
+
+// resolveLatestRelease 解析最新正式版本：
+// - 配置了 release.filter 时，从发布列表中筛选最新的非预发布匹配版本；
+// - 未配置过滤时优先走 GetLatest 快速路径，若最新 Release 不包含匹配资产则自动回退检索最近的匹配正式版本。
+func resolveLatestRelease(
+	cfg *config.ProjectConfig,
+	getLatest func(repo string) (*github.GHRelease, error),
+	listReleases func(repo string) ([]github.GHRelease, error),
+) (*github.GHRelease, *github.GHAsset, error) {
+	filter := cfg.Release.EffectiveFilter()
+	if !filter.IsActive() {
+		rel, err := getLatest(cfg.Release.Repository)
+		if err != nil {
+			return nil, nil, err
+		}
+		asset, matchErr := matchProjectAsset(rel, cfg)
+		if matchErr == nil {
+			return rel, asset, nil
+		}
+		// 仓库最新的 Release 不包含本项目资产（多资源仓库），尝试从历史列表中找最近的匹配正式版本
+		rels, listErr := listReleases(cfg.Release.Repository)
+		if listErr != nil {
+			return nil, nil, matchErr
+		}
+		for _, item := range filterReleasesForProject(rels, cfg) {
+			if !item.Release.Prerelease {
+				log.Info(fmt.Sprintf(i18n.T("最新 Release %s 不包含匹配资产，已自动定位至最近的匹配版本 %s"), rel.Tag, item.Release.Tag))
+				picked := item.Release
+				return &picked, item.Asset, nil
+			}
+		}
+		return nil, nil, matchErr
+	}
+
+	rels, err := listReleases(cfg.Release.Repository)
+	if err != nil {
+		return nil, nil, err
+	}
+	matched := filterReleasesForProject(rels, cfg)
+	prereleaseCount := 0
+	for _, item := range matched {
+		if item.Release.Prerelease {
+			prereleaseCount++
+			continue
+		}
+		picked := item.Release
+		return &picked, item.Asset, nil
+	}
+	if prereleaseCount > 0 {
+		return nil, nil, fmt.Errorf(i18n.T("仓库 %s 没有符合过滤条件的正式版本（存在 %d 个匹配的预发布版本，请运行 upy release 交互选择或指定版本号）。"), cfg.Release.Repository, prereleaseCount)
+	}
+	return nil, nil, fmt.Errorf(i18n.T("仓库 %s 中没有符合资产过滤条件的正式版本（请检查 deploy.yaml 中的 release.asset / release.filter 配置）。"), cfg.Release.Repository)
+}
+
+func listReleaseHistory(cfg *config.ProjectConfig) error {
+	repo := cfg.Release.Repository
 	log.Step(i18n.T("正在列出 ") + log.Sky(repo) + i18n.T(" 的版本..."))
 	rels, err := github.ListReleases(repo)
 	if err != nil {
@@ -221,16 +365,16 @@ func listReleaseHistory(repo string) error {
 		log.Info(i18n.T("仓库 ") + repo + i18n.T(" 没有任何已发布版本。"))
 		return nil
 	}
+	matched := filterReleasesForProject(rels, cfg)
+	if len(matched) == 0 {
+		log.Info(fmt.Sprintf(i18n.T("仓库 %s 的 %d 个版本中均未找到符合条件的资产（请检查 deploy.yaml 中的 release.asset / release.filter 配置）。"), repo, len(rels)))
+		return nil
+	}
 	fmt.Println(i18n.T("\n发布历史:"))
-	for i, r := range rels {
-		assets := i18n.T("无资产")
-		if len(r.Assets) > 0 {
-			parts := make([]string, 0, len(r.Assets))
-			for _, a := range r.Assets {
-				parts = append(parts, a.Name+"（"+humanSize(a.Size)+"）")
-			}
-			assets = joinStr(parts, "，")
-		}
+	for i, item := range matched {
+		r := item.Release
+		a := item.Asset
+		assets := a.Name + "（" + humanSize(a.Size) + "）"
 		flags := ""
 		if i == 0 {
 			flags = i18n.T("  [最新]")
@@ -240,6 +384,9 @@ func listReleaseHistory(repo string) error {
 		}
 		fmt.Printf("  %s%s\n", r.Tag, flags)
 		fmt.Printf("    %s — %s\n", r.Name, assets)
+	}
+	if hidden := len(rels) - len(matched); hidden > 0 {
+		log.Info(fmt.Sprintf(i18n.T("已按资产规则过滤掉 %d 个无关版本，当前显示 %d 个版本"), hidden, len(matched)))
 	}
 	return nil
 }

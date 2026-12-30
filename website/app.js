@@ -5,11 +5,11 @@ const textCopy = isZh ? "复制命令" : "Copy";
 const textCopied = isZh ? "已复制" : "Copied!";
 const textManual = isZh ? "请手动复制" : "Copy manually";
 const textSuccessMsg = isZh
-  ? "安装命令已复制到剪贴板。"
-  : "Install command copied to clipboard.";
+  ? "内容已复制到剪贴板。"
+  : "Copied to clipboard.";
 const textFailMsg = isZh
-  ? "无法自动复制，已选中安装命令，请使用系统复制快捷键。"
-  : "Could not copy automatically. Command selected, please use Ctrl+C / Cmd+C.";
+  ? "无法自动复制，已选中内容，请使用系统复制快捷键。"
+  : "Could not copy automatically. Content selected, please use Ctrl+C / Cmd+C.";
 
 for (const button of document.querySelectorAll("[data-copy]")) {
   const origText = button.textContent.trim();
@@ -38,18 +38,19 @@ for (const button of document.querySelectorAll("[data-copy]")) {
   });
 }
 
-// 三大部署模式实战 Tab 切换
-const showcaseTabs = Array.from(document.querySelectorAll(".showcase-tab"));
-const showcasePanels = Array.from(document.querySelectorAll(".showcase-panel"));
+// Showcase Tab 切换（按容器隔离，支持多个独立 Tab 面板）
+for (const showcase of document.querySelectorAll(".deploy-showcase")) {
+  const tabs = Array.from(showcase.querySelectorAll(".showcase-tab"));
+  const panels = Array.from(showcase.querySelectorAll(".showcase-panel"));
+  if (tabs.length === 0) continue;
 
-if (showcaseTabs.length > 0) {
-  showcaseTabs.forEach((tab, index) => {
+  tabs.forEach((tab, index) => {
     tab.addEventListener("click", () => {
-      showcaseTabs.forEach((t) => {
+      tabs.forEach((t) => {
         t.classList.remove("is-active");
         t.setAttribute("aria-selected", "false");
       });
-      showcasePanels.forEach((p) => {
+      panels.forEach((p) => {
         p.classList.remove("is-active");
         p.hidden = true;
       });
@@ -68,19 +69,19 @@ if (showcaseTabs.length > 0) {
     tab.addEventListener("keydown", (e) => {
       let targetIndex = null;
       if (e.key === "ArrowRight") {
-        targetIndex = (index + 1) % showcaseTabs.length;
+        targetIndex = (index + 1) % tabs.length;
       } else if (e.key === "ArrowLeft") {
-        targetIndex = (index - 1 + showcaseTabs.length) % showcaseTabs.length;
+        targetIndex = (index - 1 + tabs.length) % tabs.length;
       } else if (e.key === "Home") {
         targetIndex = 0;
       } else if (e.key === "End") {
-        targetIndex = showcaseTabs.length - 1;
+        targetIndex = tabs.length - 1;
       }
 
       if (targetIndex !== null) {
         e.preventDefault();
-        showcaseTabs[targetIndex].focus();
-        showcaseTabs[targetIndex].click();
+        tabs[targetIndex].focus();
+        tabs[targetIndex].click();
       }
     });
   });
@@ -187,7 +188,7 @@ if (window.gsap && window.ScrollTrigger) {
         });
       });
       for (const section of document.querySelectorAll(
-        ".installation, .section-heading, .step, .deploy-types, .closing-inner",
+        ".installation, .section-heading, .step, .deploy-types, .config-reference .bark-callout, .config-reference .deploy-showcase, .closing-inner",
       )) {
         gsap.from(section, {
           y: 22,

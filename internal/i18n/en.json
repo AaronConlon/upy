@@ -667,5 +667,14 @@
   "⚠️ 目录不可访问": "⚠️ Directory inaccessible",
   "(运行中 / ACTIVE)": "(ACTIVE / running)",
   "最近部署: ": "Last deployed: ",
-  "(未部署)": "(Not deployed)"
+  "(未部署)": "(Not deployed)",
+  "deploy.yaml 无效: %s 包含非法通配符 %q (%v)": "Invalid deploy.yaml: %s contains an invalid glob pattern %q (%v)",
+  "仓库 %s 的 %d 个版本中均未找到符合条件的资产（请检查 deploy.yaml 中的 release.asset / release.filter 配置）。": "No matching asset found in %s across %d release(s) (check release.asset and release.filter in deploy.yaml).",
+  "已按资产规则过滤掉 %d 个无关版本，当前可选 %d 个版本": "Filtered out %d unrelated release(s) by asset rules; %d available",
+  "Release 信息为空": "Release metadata is empty",
+  "版本 %s 中没有符合资产过滤条件的资产。": "No assets in release %s match the configured filter rules.",
+  "最新 Release %s 不包含匹配资产，已自动定位至最近的匹配版本 %s": "Latest release %s has no matching asset; selected the newest matching release %s instead",
+  "仓库 %s 没有符合过滤条件的正式版本（存在 %d 个匹配的预发布版本，请运行 upy release 交互选择或指定版本号）。": "No stable release matches filter rules in %s (%d matching prerelease(s) found; run upy release to pick one or specify a tag).",
+  "仓库 %s 中没有符合资产过滤条件的正式版本（请检查 deploy.yaml 中的 release.asset / release.filter 配置）。": "No stable release in %s matches the asset filter rules (check release.asset and release.filter in deploy.yaml).",
+  "已按资产规则过滤掉 %d 个无关版本，当前显示 %d 个版本": "Filtered out %d unrelated release(s) by asset rules; showing %d"
 }

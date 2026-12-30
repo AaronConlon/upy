@@ -1,0 +1,96 @@
+# ==============================================================================
+# upy Server-Side Project Root Configuration (<project-root>/deploy.yaml)
+# upy 服务器端项目根目录配置（放置于服务器部署根目录，如 /opt/my-api/deploy.yaml）
+# ==============================================================================
+# IMPORTANT / 注意:
+#   Keep this file ONLY on the server project root. Do NOT pack it into bundle.zip.
+#   Bundle archives use `upy.yaml` for build metadata (type, docker, system, healthcheck).
+#   此文件仅保存在服务器项目根目录，不要打进 bundle.zip（包内构建清单请使用 upy.yaml）。
+# ==============================================================================
+
+# [Required / 必填] Project name (unique in host registry & webhook route `/api/v1/webhook/{name}`)
+# 项目名称（用于本机注册表、默认 systemd unit 名、通知标题与 Webhook 路由匹配）
+name: my-api-service
+
+# [Required / 必填] GitHub Release source / GitHub Release 产物来源
+release:
+  provider: github                               # Only "github" is supported / 仅支持 github
+  repository: MyOrg/my-api-service               # Must be "owner/repo"; matches ~/.upy/config.yaml github.tokens.<owner>
+  asset: "bundle.zip"                            # Default: bundle.zip; supports exact name, glob (*?[]), or fuzzy match
+  # [Optional / 可选] Filter multi-resource repo releases by asset filename (case-insensitive, substring or *?[] glob)
+  # Applies to `upy release`, `upy release list`, and `upy release latest` / `upy deploy`
+  # 按资产文件名关键词/通配符过滤多资源仓库的版本（对 upy release 交互选择、list 与 latest 全部生效）
+  filter:
+    include: ["api", "my-api-*"]                 # Keep releases with an asset matching any include rule / 命中任一关键词即保留
+    exclude: ["beta", "*-debug*"]                # Drop assets matching any exclude rule / 排除匹配资产
+
+# [Optional / 可选] Release directory retention (compatibility field; engine always keeps active + previous)
+# 历史版本目录保留策略（兼容字段；引擎固定保留当前生效版本与上一稳定版本）
+releases:
+  keep: 1
+
+# [Optional / 可选] Local bundles/ cache retention (default: 3, range: 0~100; 0 disables cache retention)
+# 本地 bundles/ 压缩包缓存保留份数（默认 3，合法范围 0~100；也可简写为 `bundles: 3` 或 `bundle: { keep: 3 }`）
+bundles:
+  keep: 3
+
+# [Optional / 可选] Systemd native service settings (only used when bundle type is `system`)
+# 原生 systemd 服务配置（仅 bundle 清单为 type: system 时生效；严格校验账号存在，拒绝静默提权为 root）
+service:
+  user: my-api                                   # Unprivileged OS user / 非 root 运行账号
+  group: my-api                                  # OS group (defaults to user or user's primary group) / 运行用户组
+  unit: upy-my-api-service.service               # Custom systemd unit name (default: upy-<slug>.service)
+
+# [Optional / 可选] Convention backup & pre-deploy automatic hot backup
+# 约定式数据备份与部署前自动热备
+backup:
+  script: scripts/backup.sh                      # Relative to project root; auto-probes backup.sh -> scripts/backup.sh -> bin/backup.sh
+  dir: backups                                   # Archive output directory (default: backups) / 归档输出目录
+  retention: 7                                   # Auto-rotate and keep latest N archives (default: 7) / 自动轮转保留份数
+  timeout: 15m                                   # Max backup duration (Go duration: 30s, 5m, 15m, 1h) / 超时时间
+  beforeDeploy: true                             # Auto-backup after Prepare & before stopping old service / 停旧服务前自动热备
+  onFailure: abort                               # Pre-deploy backup failure policy: abort (default) | warn / 失败策略
+
+# [Optional / 可选] Project-level outbound notifications (deploy & backup events)
+# 项目级出站通知配置（部署/备份成功与失败事件）
+notify:
+  enabled: true                                  # Set false to silence BOTH project and global Bark alerts / 设为 false 可完全静音本项目
+
+  # Bark mobile push (unified format: shared defaults + per-user overrides; deduplicated with ~/.upy/config.yaml)
+  # Bark 移动端推送（推荐统一写法：外层公共属性 + users 列表，用户级字段优先覆盖外层，并与全局配置自动去重）
+  bark:
+    serverUrl: "https://api.day.app"             # Official or self-hosted Bark URL / 官方或自建 Bark 节点
+    group: "my-api-service"                      # Shared notification group / 通用推送分组
+    sound: "chime"                               # Shared sound / 通用提示音
+    icon: "https://example.com/icon.png"         # Optional icon URL / 可选图标
+    level: "active"                              # active | timeSensitive | critical
+    users:
+      - name: "Backend Lead"                     # Recipient 1 / 接收人 1
+        token: "DEVICE_KEY_ALICE"
+        sound: "glass"                           # Overrides shared sound / 覆盖外层提示音
+      - name: "Ops On-Call"                      # Recipient 2 / 接收人 2
+        token: "DEVICE_KEY_BOB"
+        serverUrl: "https://bark.ops.internal"   # Overrides shared serverUrl / 覆盖外层服务地址
+        level: "timeSensitive"
+
+  # Project-specific outbound Webhook (only effective in deploy.yaml; supports HMAC-SHA256 & custom headers)
+  # 项目专属出站 Webhook（仅项目级生效，支持单 URL、多端点、HMAC-SHA256 签名与自定义 Header）
+  webhook:
+    - url: "https://ops.example.com/api/deploy-webhook"
+      secret: "out_whsec_hmac_sha256_secret"     # Adds X-Upy-Signature: sha256=<hex> / 自动附加防伪签名头
+      headers:
+        Authorization: "Bearer ops-token"
+        X-Environment: "production"
+      enabled: true
+    - url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx"
+      enabled: true
+
+# [Optional / 可选] Inbound CI/CD Webhook secret for `POST /api/v1/webhook/{name}`
+# 入站 CI/CD 触发密钥（顶层 webhook，注意与 notify.webhook 区分；用于 GitHub Actions 免 SSH 触发部署）
+webhook:
+  secret: "whsec_your_strong_random_inbound_secret"
+
+# [Optional / 可选] Pure-Go AES-256-GCM decryption password for encrypted bundles (`upy encrypt` / `upy-crypt`)
+# 加密 bundle 的纯 Go AES-256-GCM 解密密码（若公开 Release 上传了加密包时配置；未加密包自动跳过）
+crypto:
+  password: "your-strong-bundle-decrypt-password"
